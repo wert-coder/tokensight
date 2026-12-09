@@ -1,7 +1,7 @@
 {
   "name": "tokensight",
-  "version": "0.2.0",
-  "description": "Permanent token, cost, and list-price value tracking for OpenCode, with a /tokens TUI and a standalone CLI.",
+  "version": "0.2.1",
+  "description": "Token usage and cost reports for OpenCode: a /tokens TUI and a standalone tokensight CLI.",
   "license": "MIT",
   "author": "wert-coder",
   "bin": {

@@ -175,10 +175,6 @@ function money(value: number): string {
   return `$${value.toFixed(2)}`
 }
 
-function valueLabel(value: number): string {
-  return value > 0 ? `≈ ${money(value)}` : "—"
-}
-
 function valueCompact(value: number): string {
   return value > 0 ? `≈${money(value)}` : "—"
 }
@@ -516,9 +512,10 @@ function shortModel(key: string): string {
   if (key === "_unattributed") return "unattributed history"
   if (key.startsWith("_auxiliary/")) return `aux · ${key.slice("_auxiliary/".length)}`
   const body = key.startsWith("opencode/") ? key.slice("opencode/".length) : key
-  // Variants make the common model names too long for the report column.
-  // Drop them here; JSON and CSV reports keep the full key.
-  return body.length > 25 && body.includes("#") ? body.slice(0, body.indexOf("#")) : body
+  // Variants are effort levels of the same model. Group them in the report;
+  // JSON and CSV keep the full key.
+  const variant = body.indexOf("#")
+  return variant > 0 ? body.slice(0, variant) : body
 }
 
 function folderName(directory: string): string {
@@ -628,21 +625,21 @@ function ReportView(props: { context: any; report: Report }) {
   const showCost = report.totals.cost > 0
   const showValue = report.value > 0
   const showValueColumn = !showCost && showValue
-  const todayValue = report.blended * tokenTotal(report.today.tokens)
-  const weekValue = report.blended * tokenTotal(report.week.tokens)
   const pricedShare = totalTokens > 0 ? report.pricedTokens / totalTokens : 0
   const valuePerBillion = totalTokens > 0 ? report.value / (totalTokens / 1_000_000_000) : 0
 
-  const topModels = Object.entries(report.models)
-    .map(([key, value]) => ({
-      key,
-      value,
-      total: tokenTotal(tokensFrom(value.tokens)),
-      valueUsd: report.modelValues[key] ?? 0,
-    }))
-    .filter((item) => item.total > 0)
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 7)
+  const modelGroups = new Map<string, { key: string; label: string; total: number; valueUsd: number }>()
+  for (const [key, usage] of Object.entries(report.models)) {
+    const total = tokenTotal(tokensFrom(usage.tokens))
+    if (total <= 0) continue
+    const label = shortModel(key)
+    const group = modelGroups.get(label) ?? { key, label, total: 0, valueUsd: 0 }
+    group.total += total
+    group.valueUsd += report.modelValues[key] ?? 0
+    modelGroups.set(label, group)
+  }
+  const topModels = [...modelGroups.values()].sort((a, b) => b.total - a.total).slice(0, 7)
+  const modelCount = modelGroups.size
 
   const allSessions = [...report.sessions.values()]
     .map((row) => ({ row, total: tokenTotal(row.tokens) }))
@@ -656,7 +653,7 @@ function ReportView(props: { context: any; report: Report }) {
     key,
     total: tokenTotal(tokensFrom(report.days[key]?.tokens)),
   }))
-  let dayHint = "last 7 days"
+  let dayHint = ""
   if (dayRows.every((item) => item.total === 0)) {
     const keys = Object.keys(report.days)
       .filter((key) => tokenTotal(tokensFrom(report.days[key]?.tokens)) > 0)
@@ -670,8 +667,6 @@ function ReportView(props: { context: any; report: Report }) {
   }
   const shownDayTotal = dayRows.reduce((sum, item) => sum + item.total, 0)
   const dayPeak = Math.max(1, ...dayRows.map((item) => item.total))
-  const modelPeak = Math.max(1, ...topModels.map((item) => item.total))
-  const modelCount = Object.values(report.models).filter((value) => tokenTotal(tokensFrom(value.tokens)) > 0).length
 
   const currentModel = report.current?.currentModel ? shortModel(report.current.currentModel) : ""
   const currentFolder = report.current ? folderName(report.current.directory) : ""
@@ -693,66 +688,46 @@ function ReportView(props: { context: any; report: Report }) {
   const tight = contentWidth < 72
   const compactCards = contentWidth < 76
   const showCostColumn = showCost
-  const showFolderColumn = contentWidth >= 72
+  const folderCount = new Set(
+    allSessions.filter((item) => !item.row.deleted).map((item) => folderName(item.row.directory)),
+  ).size
+  const showFolderColumn = contentWidth >= 72 && folderCount > 1
   const showUpdatedColumn = contentWidth >= 56
   const tableFixed =
     5 + 9 + (showFolderColumn ? 13 : 0) + (showUpdatedColumn ? 8 : 0) + (showCostColumn || showValueColumn ? 9 : 0)
   const titleWidth = Math.max(12, contentWidth - tableFixed)
   const scrollHeight = Math.max(3, Math.min(12, terminalHeight - 36))
 
-  const moneyOrValue = (cost: number, value: number) => (showCost ? money(cost) : valueLabel(value))
-  const todayNote = compactCards
-    ? showCost
-      ? money(report.today.cost)
-      : `${valueLabel(todayValue)} · ${compact(report.today.count)}`
-    : `${moneyOrValue(report.today.cost, todayValue)} · ${compact(report.today.count)} steps`
-  const weekNote = compactCards
-    ? showCost
-      ? money(report.week.cost)
-      : `${valueLabel(weekValue)} · ${activeDays}d`
-    : `${moneyOrValue(report.week.cost, weekValue)} · ${activeDays}${condensed ? " days" : " active days"}`
-  const allNote = compactCards
-    ? showCost
-      ? money(report.totals.cost)
-      : `${valueLabel(report.value)} · ${report.sessionCount}`
-    : `${moneyOrValue(report.totals.cost, report.value)} · ${report.sessionCount} sessions`
+  const todayNote = `${compact(report.today.count)} steps`
+  const weekNote = `${activeDays}${compactCards ? "d" : " active days"}`
+  const allNote = `${report.sessionCount}${compactCards ? " sess" : " sessions"}`
   const cacheShare = share(report.totals.tokens.cacheRead, totalTokens)
   const tokenParts = condensed
     ? [
         `in ${compact(report.totals.tokens.input)}`,
         `out ${compact(report.totals.tokens.output)}`,
+        `cache ${compact(report.totals.tokens.cacheRead)} (${cacheShare})`,
         `reason ${compact(report.totals.tokens.reasoning)}`,
-        `cache ${compact(report.totals.tokens.cacheRead)}`,
       ]
     : [
         `input ${compact(report.totals.tokens.input)}`,
         `output ${compact(report.totals.tokens.output)}`,
+        `cache read ${compact(report.totals.tokens.cacheRead)} (${cacheShare})`,
         `reasoning ${compact(report.totals.tokens.reasoning)}`,
-        `cache read ${compact(report.totals.tokens.cacheRead)}`,
       ]
   if (report.totals.tokens.cacheWrite > 0) tokenParts.push(`write ${compact(report.totals.tokens.cacheWrite)}`)
   const tokenLines =
     contentWidth < 56
-      ? [tokenParts.slice(0, 2).join(" · "), `${tokenParts.slice(2).join(" · ")} ${cacheShare}`]
-      : [`${tokenParts.join(" · ")} ${cacheShare}`]
+      ? [tokenParts.slice(0, 2).join(" · "), tokenParts.slice(2).join(" · ")]
+      : [tokenParts.join(" · ")]
   const activityBarWidth = condensed ? 12 : 20
-  const modelNameWidth = condensed ? (tight ? Math.max(6, Math.floor((contentWidth - 2) / 2) - 16) : 14) : 22
-  const modelBarWidth = condensed ? (tight ? 0 : 5) : 8
   const columnWidth = Math.floor((contentWidth - 2) / 2)
+  const modelTokensWidth = tight ? 6 : 7
+  const modelValueWidth = showValue ? 9 : 8
+  const modelNameWidth = Math.max(10, columnWidth - modelTokensWidth - modelValueWidth - 2)
   const showActivityShare = columnWidth >= 26
-  const activityHint = tight ? (dayHint === "latest recorded" ? "latest" : "7 days") : dayHint
-  const modelHint =
-    modelCount > topModels.length
-      ? tight
-        ? `top ${topModels.length}/${modelCount}`
-        : `top ${topModels.length} of ${modelCount}${showValue ? " · ≈ value" : ""}`
-      : tight
-        ? showValue
-          ? "≈ value"
-          : "all time"
-        : showValue
-          ? "all time · ≈ list value"
-          : "all time"
+  const activityHint = dayHint ? (tight ? "latest" : dayHint) : ""
+  const modelHint = modelCount > topModels.length ? `top ${topModels.length} of ${modelCount}` : ""
   if (report.sessionCount === 0) {
     return (
       <box flexDirection="column" padding={2} width="100%" alignItems="center" gap={1}>
@@ -774,18 +749,6 @@ function ReportView(props: { context: any; report: Report }) {
           <text fg={faint}>{tight ? "  local" : "  local · no model calls"}</text>
         </box>
         <text fg={faint}>{`updated ${updated}`}</text>
-      </box>
-      <box flexDirection="row" width="100%" justifyContent="space-between">
-        <text fg={muted}>
-          {`${report.sessionCount} sessions · ${compact(report.steps)}${tight ? " steps" : " assistant steps"}`}
-        </text>
-        <text fg={faint}>
-          {report.deletedCount > 0
-            ? `${report.deletedCount} removed${tight ? "" : " kept in history"}`
-            : tight
-              ? "history kept"
-              : "history survives compaction"}
-        </text>
       </box>
       <Rule color={rule} />
 
@@ -822,18 +785,17 @@ function ReportView(props: { context: any; report: Report }) {
       {report.current && currentTokens > 0 ? (
         <box flexDirection="column" border={["left"]} borderColor={accent} paddingLeft={2} marginTop={1}>
           <box flexDirection="row" width="100%" justifyContent="space-between">
-            <text fg={accent}>
-              <b>CURRENT SESSION</b>
+            <text fg={base} wrapMode="none" truncate={true}>
+              <b>CURRENT</b>
+              <span fg={muted}>
+                {`  ${resize(report.currentTitle || report.current.title || report.current.id, Math.max(10, contentWidth - 34))}`}
+              </span>
             </text>
             <text fg={base}>
               <b>{compact(currentTokens)}</b>
-              <span fg={faint}> tokens</span>
-              {currentValue > 0 ? <span fg={faint}>{` · ${valueLabel(currentValue)}`}</span> : null}
+              <span fg={faint}> tokens{currentValue > 0 ? ` · ≈ ${money(currentValue)}` : ""}</span>
             </text>
           </box>
-          <text fg={base} wrapMode="none" truncate={true}>
-            {report.currentTitle || report.current.title || report.current.id}
-          </text>
           <text fg={faint} wrapMode="none" truncate={true}>
             {[currentFolder, currentModel, currentBits].filter(Boolean).join(" · ")}
           </text>
@@ -855,14 +817,21 @@ function ReportView(props: { context: any; report: Report }) {
             <b>{`≈ ${money(report.value)}`}</b>
           </text>
           <text fg={faint}>
-            {contentWidth >= 64
-              ? ` at published list prices · ${money(report.totals.cost)} spent${
-                  contentWidth >= 88 ? ` · ≈ ${money(valuePerBillion)}/B effective` : ""
-                }${pricedShare >= 0.995 ? "" : ` · ${share(report.pricedTokens, totalTokens)} priced`}`
-              : ` at list prices · ${money(report.totals.cost)} spent`}
+            {contentWidth >= 88
+              ? ` at published list prices · ${money(report.totals.cost)} spent · ≈ ${money(valuePerBillion)}/B effective${
+                  pricedShare >= 0.995 ? "" : ` · ${share(report.pricedTokens, totalTokens)} priced`
+                }`
+              : contentWidth >= 64
+                ? ` at list prices · ${money(report.totals.cost)} spent`
+                : ` list · ${money(report.totals.cost)} spent`}
           </text>
         </box>
-      ) : null}
+      ) : (
+        <box flexDirection="row" width="100%" marginTop={1}>
+          <text fg={muted}>SPENT </text>
+          <text fg={base}>{money(report.totals.cost)}</text>
+        </box>
+      )}
 
       <Rule color={rule} />
 
@@ -888,16 +857,15 @@ function ReportView(props: { context: any; report: Report }) {
         <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
           <SectionTitle title="MODELS" hint={modelHint} base={base} faint={faint} />
           {topModels.map((item) => (
-            <box key={item.key} flexDirection="row" width="100%">
+            <box key={item.label} flexDirection="row" width="100%">
               <text
                 fg={item.key === "_unattributed" || item.key === "_unknown" ? warn : base}
                 wrapMode="none"
                 truncate={true}
               >
-                {`${resize(shortModel(item.key), modelNameWidth)} `}
+                {`${resize(item.label, modelNameWidth)} `}
               </text>
-              {modelBarWidth > 0 ? <Bar fraction={item.total / modelPeak} width={modelBarWidth} fill={good} empty={rule} /> : null}
-              <text fg={base}>{compact(item.total).padStart(tight ? 6 : 7)}</text>
+              <text fg={base}>{compact(item.total).padStart(modelTokensWidth)}</text>
               {showValue ? (
                 <text fg={item.valueUsd > 0 ? good : faint}>{` ${valueCompact(item.valueUsd).padStart(8)}`}</text>
               ) : (
@@ -915,7 +883,7 @@ function ReportView(props: { context: any; report: Report }) {
         <text fg={base}>
           <b>{`SESSIONS · ${allSessions.length}`}</b>
         </text>
-        <text fg={faint}>{tight ? "↑/↓ scroll" : "sorted by tokens · ↑/↓ scroll"}</text>
+        <text fg={faint}>{tight ? "" : "sorted by tokens"}</text>
       </box>
       <box flexDirection="row" width="100%">
         <text fg={faint}>
@@ -931,8 +899,11 @@ function ReportView(props: { context: any; report: Report }) {
         {allSessions.map((item, index) => (
           <box key={item.row.id} flexDirection="row" width="100%">
             <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
-            <text fg={base} wrapMode="none" truncate={true}>
-              {resize(item.row.title || item.row.id, titleWidth)}
+            <text fg={item.row.deleted ? faint : base} wrapMode="none" truncate={true}>
+              {resize(
+                item.row.deleted ? `removed · ${item.row.title || item.row.id}` : item.row.title || item.row.id,
+                titleWidth,
+              )}
             </text>
             {showFolderColumn ? (
               <text fg={muted} wrapMode="none" truncate={true}>
@@ -953,8 +924,8 @@ function ReportView(props: { context: any; report: Report }) {
 
       <Rule color={rule} />
       <box flexDirection="row" width="100%" justifyContent="space-between">
-        <text fg={faint}>{tight ? "Esc · ↑/↓ scroll" : "Esc closes · /tokens reopens · ↑/↓ scroll"}</text>
-        <text fg={faint}>{tight ? "" : "no model tokens used"}</text>
+        <text fg={faint}>{tight ? "Esc · ↑/↓ scroll" : "Esc closes · ↑/↓ scroll"}</text>
+        <text fg={faint}>{tight ? "" : "list prices from models.dev"}</text>
       </box>
     </box>
   )

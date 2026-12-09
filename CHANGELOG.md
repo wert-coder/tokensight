@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1 — 2026-12-09
+
+- Decluttered the TUI header and summary: one title line, usage cards without
+  repeated dollar figures, and a single value line.
+- Grouped model variants under one name and removed the model bars, so the
+  model list is shorter and easier to scan.
+- The folder column now appears only when sessions come from different folders.
+- `CURRENT` is a compact two-line strip instead of a separate three-line block.
+- Rewrote the README around a three-step quick start and a direct description;
+  moved recording internals into a collapsible section.
+- Updated the project and package descriptions.
+
 ## 0.2.0 — 2026-12-09
 
 - Renamed the project to **Tokensight**.
