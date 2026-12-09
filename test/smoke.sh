@@ -2,7 +2,7 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
-TMP="${TMPDIR:-/tmp}/opencode-token-ledger-test-$$"
+TMP="${TMPDIR:-/tmp}/tokensight-test-$$"
 trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/data/opencode/token-ledger"
@@ -10,7 +10,7 @@ cp "$ROOT/test/fixtures/ledger.json" "$TMP/data/opencode/token-ledger/ledger-fix
 
 export XDG_DATA_HOME="$TMP/data"
 
-node "$ROOT/bin/opencode-tokens" --json >"$TMP/report.json"
+node "$ROOT/bin/tokensight" --json >"$TMP/report.json"
 node - "$TMP/report.json" <<'NODE'
 const fs = require("node:fs")
 const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8"))
@@ -26,13 +26,13 @@ if (!close(report.models["opencode/deepseek-v4.1-flash-free#max"].value, 0.1968)
 if (report.pricing.source !== "models.dev") throw new Error("pricing source")
 NODE
 
-node "$ROOT/bin/opencode-tokens" --csv >"$TMP/report.csv"
+node "$ROOT/bin/tokensight" --csv >"$TMP/report.csv"
 grep -q '^id,title,directory' "$TMP/report.csv"
 grep -q ',value,steps,deleted$' "$TMP/report.csv"
 grep -q 'Demo session' "$TMP/report.csv"
 
-node "$ROOT/bin/opencode-tokens" --no-color >"$TMP/report.txt"
-grep -q 'TOKEN LEDGER' "$TMP/report.txt"
+node "$ROOT/bin/tokensight" --no-color >"$TMP/report.txt"
+grep -q 'TOKENSIGHT' "$TMP/report.txt"
 grep -q 'VALUE' "$TMP/report.txt"
 grep -q 'published list prices' "$TMP/report.txt"
 grep -q 'Demo session' "$TMP/report.txt"

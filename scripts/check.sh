@@ -9,7 +9,8 @@ if ! command -v bun >/dev/null 2>&1; then
   exit 1
 fi
 
-node --check bin/opencode-tokens
+node --check bin/tokensight
+sh -n bin/opencode-tokens
 bun build tui.tsx \
   --target=node \
   --jsx-runtime=classic \
@@ -17,6 +18,6 @@ bun build tui.tsx \
   --jsx-fragment=Fragment \
   --external '@opencode/plugin/tui' \
   --external '@opentui/solid' \
-  --outfile="${TMPDIR:-/tmp}/opencode-token-ledger-tui-check.js"
+  --outfile="${TMPDIR:-/tmp}/tokensight-tui-check.js"
 
 echo "checks passed"

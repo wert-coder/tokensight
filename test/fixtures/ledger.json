@@ -1,7 +1,7 @@
 {
   "version": 1,
   "location": {
-    "directory": "/tmp/token-ledger-demo",
+    "directory": "/tmp/tokensight-demo",
     "key": "demo"
   },
   "createdAt": 1796812800000,
@@ -12,7 +12,7 @@
     "ses_tokenledgerdemo0001": {
       "id": "ses_tokenledgerdemo0001",
       "title": "Demo session",
-      "directory": "/tmp/token-ledger-demo",
+      "directory": "/tmp/tokensight-demo",
       "created": 1796812800000,
       "updated": 1796812800000,
       "firstSeen": 1796812800000,

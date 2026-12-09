@@ -1,5 +1,5 @@
 /**
- * OpenCode token ledger — server part.
+ * Tokensight — server part.
  *
  * Records token usage for every session, permanently, without making any
  * model calls. One writer is elected per project folder so that a plugin
@@ -9,7 +9,7 @@
  *   1. OpenCode's plugin storage (durable, scoped to this plugin).
  *   2. ~/.local/share/opencode/token-ledger/<folder>.json (readable/exportable).
  *
- * The TUI part (`tui.tsx`) and the `opencode-tokens` CLI read these files.
+ * The TUI part (`tui.tsx`) and the `tokensight` CLI read these files.
  */
 
 import { Plugin } from "@opencode/plugin"
@@ -394,13 +394,13 @@ function upsertFromInfo(
 }
 
 export default Plugin.define({
-  id: "opencode.token-ledger",
+  id: "tokensight.server",
   async setup(ctx) {
     const directory = normalizePath(ctx.location?.directory ?? process.cwd())
     const projectID = ctx.location?.project?.id
     const hash = locationHash(directory)
     const instanceID = `${process.pid}-${Math.random().toString(36).slice(2)}`
-    const globalKey = `__opencode_token_ledger_${hash}`
+    const globalKey = `__tokensight_${hash}`
 
     const dir = dataRoot()
     const filePath = join(dir, `ledger-${hash}.json`)
@@ -417,7 +417,7 @@ export default Plugin.define({
     let heartbeatTimer: ReturnType<typeof setInterval> | undefined
     let takeoverTimer: ReturnType<typeof setInterval> | undefined
 
-    const log = (...args: unknown[]) => console.log("[token-ledger]", ...args)
+    const log = (...args: unknown[]) => console.log("[tokensight]", ...args)
 
     async function ensureDir() {
       await mkdir(dir, { recursive: true })

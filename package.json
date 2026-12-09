@@ -1,10 +1,11 @@
 {
-  "name": "opencode-token-ledger",
-  "version": "0.1.0",
+  "name": "tokensight",
+  "version": "0.2.0",
   "description": "Permanent token, cost, and list-price value tracking for OpenCode, with a /tokens TUI and a standalone CLI.",
   "license": "MIT",
   "author": "wert-coder",
   "bin": {
+    "tokensight": "bin/tokensight",
     "opencode-tokens": "bin/opencode-tokens"
   },
   "files": [
@@ -13,6 +14,7 @@
     "tui.tsx",
     "pricing.json",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
@@ -26,18 +28,20 @@
     "opencode",
     "opencode-plugin",
     "tokens",
+    "token-usage",
     "cost",
     "usage",
     "tui",
     "cli",
-    "observability"
+    "observability",
+    "tokensight"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wert-coder/opencode-token-ledger.git"
+    "url": "git+https://github.com/wert-coder/tokensight.git"
   },
   "bugs": {
-    "url": "https://github.com/wert-coder/opencode-token-ledger/issues"
+    "url": "https://github.com/wert-coder/tokensight/issues"
   },
-  "homepage": "https://github.com/wert-coder/opencode-token-ledger#readme"
+  "homepage": "https://github.com/wert-coder/tokensight#readme"
 }

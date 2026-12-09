@@ -1,9 +1,9 @@
 /**
- * OpenCode token ledger — TUI part.
+ * Tokensight — TUI part.
  *
  * Adds:
  *   /tokens        local report dialog (zero model tokens)
- *   palette entry  "Token Ledger: Show usage report"
+ *   palette entry  "Tokensight: Show usage report"
  *   footer status  compact current-session token total
  *
  * Reads the JSON files written by the server part. If the ledger files are
@@ -757,7 +757,7 @@ function ReportView(props: { context: any; report: Report }) {
     return (
       <box flexDirection="column" padding={2} width="100%" alignItems="center" gap={1}>
         <text fg={base}>
-          <b>Token Ledger</b>
+          <b>Tokensight</b>
         </text>
         <text fg={muted}>No usage recorded yet.</text>
         <text fg={faint}>Send a message, then open /tokens again.</text>
@@ -769,7 +769,7 @@ function ReportView(props: { context: any; report: Report }) {
       <box flexDirection="row" width="100%" justifyContent="space-between">
         <box flexDirection="row">
           <text fg={accent}>
-            <b>◆ TOKEN LEDGER</b>
+            <b>◆ TOKENSIGHT</b>
           </text>
           <text fg={faint}>{tight ? "  local" : "  local · no model calls"}</text>
         </box>
@@ -967,7 +967,7 @@ async function showReport(context: any) {
     context.ui.dialog.set({ size: "xlarge", centered: true })
   } catch (error) {
     context.ui.dialog.alert({
-      title: "Token Ledger",
+      title: "Tokensight",
       message: `Could not build the report.\n\n${String(error)}`,
     })
   }
@@ -987,17 +987,17 @@ function FooterStatus(props: { context: any; sessionID?: string; showDetails: bo
 }
 
 export default Plugin.define({
-  id: "opencode.token-ledger.tui",
+  id: "tokensight.tui",
   setup(context) {
     context.keymap.layer(() => ({
       mode: "global",
       priority: 10,
       commands: [
         {
-          id: "opencode.tokens.show",
-          title: "Token Ledger: Show usage report",
-          description: "Open the local token ledger. Does not call a model.",
-          group: "Token Ledger",
+          id: "tokensight.show",
+          title: "Tokensight: Show usage report",
+          description: "Open the local Tokensight report. Does not call a model.",
+          group: "Tokensight",
           palette: true,
           slash: { name: "tokens", aliases: ["tokenusage"] },
           enabled: () => true,
