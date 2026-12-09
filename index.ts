@@ -1,0 +1,892 @@
+/**
+ * OpenCode token ledger — server part.
+ *
+ * Records token usage for every session, permanently, without making any
+ * model calls. One writer is elected per project folder so that a plugin
+ * instance loaded for several projects cannot record the same event twice.
+ *
+ * Data is persisted in two places:
+ *   1. OpenCode's plugin storage (durable, scoped to this plugin).
+ *   2. ~/.local/share/opencode/token-ledger/<folder>.json (readable/exportable).
+ *
+ * The TUI part (`tui.tsx`) and the `opencode-tokens` CLI read these files.
+ */
+
+import { Plugin } from "@opencode/plugin"
+import { createHash } from "node:crypto"
+import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises"
+import { writeFileSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
+
+type Tokens = {
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+type Usage = {
+  tokens: Tokens
+  cost: number
+  count: number
+}
+
+type SessionRow = {
+  id: string
+  title: string
+  directory: string
+  projectID?: string
+  parentID?: string
+  created: number
+  updated: number
+  firstSeen: number
+  lastSeen: number
+  tokens: Tokens
+  cost: number
+  accounted: Tokens
+  accountedCost: number
+  stepTotal: Tokens
+  stepCost: number
+  auxTotal: Tokens
+  auxCost: number
+  snapshot: Tokens
+  snapshotCost: number
+  baseline: Tokens
+  baselineCost: number
+  currentModel?: string
+  models: Record<string, Usage>
+  steps: number
+  deleted?: boolean
+  forkedFrom?: string
+}
+
+type Ledger = {
+  version: 1
+  location: { directory: string; projectID?: string; key: string }
+  createdAt: number
+  updatedAt: number
+  backfilledAt?: number
+  daysVersion?: number
+  sessions: Record<string, SessionRow>
+  days: Record<string, Usage>
+  models: Record<string, Usage>
+  totals: Usage & { sessions: number; deletedSessions: number; steps: number }
+  seenEvents: string[]
+  seenSteps: string[]
+}
+
+type RecentRecord = {
+  at: number
+  tokens: Tokens
+  cost: number
+  bucket: string
+}
+
+const VERSION = 1 as const
+const FLUSH_DELAY = 5_000
+const LOCK_HEARTBEAT = 30_000
+const LOCK_STALE = 120_000
+const MAX_SEEN = 3_000
+const MAX_RECENT_AGE = 10 * 60_000
+const MAX_RECENT = 40
+
+const TOKEN_FIELDS = ["input", "output", "reasoning", "cacheRead", "cacheWrite"] as const
+
+const zeroTokens = (): Tokens => ({ input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 })
+const zeroUsage = (): Usage => ({ tokens: zeroTokens(), cost: 0, count: 0 })
+const n = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
+
+function tokensFrom(value: any): Tokens {
+  return {
+    input: n(value?.input),
+    output: n(value?.output),
+    reasoning: n(value?.reasoning),
+    cacheRead: n(value?.cache?.read),
+    cacheWrite: n(value?.cache?.write),
+  }
+}
+
+function tokenAdd(a: Tokens, b: Tokens): Tokens {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    reasoning: a.reasoning + b.reasoning,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+  }
+}
+
+function tokenMax(a: Tokens, b: Tokens): Tokens {
+  return {
+    input: Math.max(a.input, b.input),
+    output: Math.max(a.output, b.output),
+    reasoning: Math.max(a.reasoning, b.reasoning),
+    cacheRead: Math.max(a.cacheRead, b.cacheRead),
+    cacheWrite: Math.max(a.cacheWrite, b.cacheWrite),
+  }
+}
+
+function tokenDelta(a: Tokens, b: Tokens): Tokens {
+  return {
+    input: Math.max(0, a.input - b.input),
+    output: Math.max(0, a.output - b.output),
+    reasoning: Math.max(0, a.reasoning - b.reasoning),
+    cacheRead: Math.max(0, a.cacheRead - b.cacheRead),
+    cacheWrite: Math.max(0, a.cacheWrite - b.cacheWrite),
+  }
+}
+
+function tokenTotal(t: Tokens): number {
+  return t.input + t.output + t.reasoning + t.cacheRead + t.cacheWrite
+}
+
+function tokenAny(t: Tokens): boolean {
+  return TOKEN_FIELDS.some((key) => t[key] > 0)
+}
+
+function addUsage(target: Record<string, Usage>, key: string, tokens: Tokens, cost: number, count: number) {
+  const current = (target[key] ??= zeroUsage())
+  current.tokens = tokenAdd(current.tokens, tokens)
+  current.cost += cost
+  current.count += count
+}
+
+function dayKey(ts: number): string {
+  const date = new Date(ts)
+  const month = String(date.getMonth() + 1).padStart(2, "0")
+  const day = String(date.getDate()).padStart(2, "0")
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+function modelKey(model: any): string {
+  if (!model?.providerID || !model?.id) return "_unknown"
+  return `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
+}
+
+function dataRoot(): string {
+  const xdg = process.env.XDG_DATA_HOME
+  const base = xdg && xdg.length > 0 ? xdg : join(homedir(), ".local", "share")
+  return join(base, "opencode", "token-ledger")
+}
+
+function locationHash(directory: string): string {
+  return createHash("sha1").update(directory).digest("hex").slice(0, 12)
+}
+
+function normalizePath(value: string): string {
+  return value.length > 1 ? value.replace(/\/+$/, "") : value
+}
+
+function emptyLedger(directory: string, projectID?: string): Ledger {
+  const now = Date.now()
+  return {
+    version: VERSION,
+    location: { directory, projectID, key: locationHash(directory) },
+    createdAt: now,
+    updatedAt: now,
+    backfilledAt: undefined,
+    daysVersion: 2,
+    sessions: {},
+    days: {},
+    models: {},
+    totals: { ...zeroUsage(), sessions: 0, deletedSessions: 0, steps: 0 },
+    seenEvents: [],
+    seenSteps: [],
+  }
+}
+
+function summarize(ledger: Ledger) {
+  const totals: Ledger["totals"] = { ...zeroUsage(), sessions: 0, deletedSessions: 0, steps: 0 }
+  for (const row of Object.values(ledger.sessions)) {
+    totals.tokens = tokenAdd(totals.tokens, row.tokens)
+    totals.cost += row.cost
+    totals.count += row.steps
+    totals.sessions += 1
+    totals.steps += row.steps
+    if (row.deleted) totals.deletedSessions += 1
+  }
+  ledger.totals = totals
+}
+
+function createRow(info: any, directory: string, now: number): SessionRow {
+  const forked = info?.fork ? true : false
+  const tokens = forked ? tokensFrom(info?.tokens) : zeroTokens()
+  const cost = forked ? n(info?.cost) : 0
+  return {
+    id: String(info?.id ?? info?.sessionID ?? ""),
+    title: String(info?.title ?? ""),
+    directory,
+    projectID: info?.projectID,
+    parentID: info?.parentID,
+    created: n(info?.time?.created) || now,
+    updated: n(info?.time?.updated) || now,
+    firstSeen: now,
+    lastSeen: now,
+    tokens: zeroTokens(),
+    cost: 0,
+    accounted: zeroTokens(),
+    accountedCost: 0,
+    stepTotal: zeroTokens(),
+    stepCost: 0,
+    auxTotal: zeroTokens(),
+    auxCost: 0,
+    snapshot: zeroTokens(),
+    snapshotCost: 0,
+    baseline: tokens,
+    baselineCost: cost,
+    currentModel: info?.model ? modelKey(info.model) : undefined,
+    models: {},
+    steps: 0,
+    deleted: false,
+    forkedFrom: info?.fork?.sessionID,
+  }
+}
+
+function recentPrune(row: SessionRow, recent: Map<string, RecentRecord[]>, now: number) {
+  const list = recent.get(row.id)
+  if (!list) return
+  const kept = list.filter((item) => now - item.at < MAX_RECENT_AGE).slice(-MAX_RECENT)
+  if (kept.length) recent.set(row.id, kept)
+  else recent.delete(row.id)
+}
+
+function addRecent(row: SessionRow, recent: Map<string, RecentRecord[]>, record: RecentRecord) {
+  const list = recent.get(row.id) ?? []
+  list.push(record)
+  recent.set(row.id, list.slice(-MAX_RECENT))
+}
+
+function addUsageRecord(
+  ledger: Ledger,
+  row: SessionRow,
+  tokens: Tokens,
+  cost: number,
+  ts: number,
+  bucket: string,
+  count: number,
+  withDay = true,
+) {
+  if (!tokenAny(tokens) && cost <= 0) return
+  // Backfilled history has no trustworthy timestamp: the session total covers
+  // an unknown span of days. Keep it in the model/session totals but do not
+  // invent a daily bucket for it.
+  if (withDay) addUsage(ledger.days, dayKey(ts), tokens, cost, count)
+  addUsage(ledger.models, bucket, tokens, cost, count)
+  addUsage(row.models, bucket, tokens, cost, count)
+}
+
+/**
+ * Apply a cumulative session snapshot (from session.usage.updated or a
+ * session listing). Any increase over what we already accounted for becomes
+ * usage. Recent step/aux records get first claim on the increase so the
+ * per-model view stays accurate; the remainder is explicitly unattributed.
+ */
+function applySnapshot(
+  ledger: Ledger,
+  row: SessionRow,
+  recent: Map<string, RecentRecord[]>,
+  rawTokens: any,
+  rawCost: unknown,
+  ts: number,
+  withDay = true,
+) {
+  const cumulative = tokensFrom(rawTokens)
+  const effective = tokenDelta(cumulative, row.baseline)
+  const effectiveCost = Math.max(0, n(rawCost) - row.baselineCost)
+
+  row.snapshot = tokenMax(row.snapshot, effective)
+  row.snapshotCost = Math.max(row.snapshotCost, effectiveCost)
+
+  const high = tokenMax(row.snapshot, tokenAdd(row.stepTotal, row.auxTotal))
+  const highCost = Math.max(row.snapshotCost, row.stepCost + row.auxCost)
+
+  let delta = tokenDelta(high, row.accounted)
+  let deltaCost = Math.max(0, highCost - row.accountedCost)
+
+  if (tokenAny(delta) || deltaCost > 0) {
+    const list = recent.get(row.id)
+    while (list && list.length > 0 && (tokenAny(delta) || deltaCost > 0)) {
+      const record = list[0]
+      const takeTokens = tokenDelta(record.tokens, tokenDelta(record.tokens, delta))
+      const takeCost = Math.min(record.cost, deltaCost)
+      if (tokenAny(takeTokens) || takeCost > 0) {
+        addUsageRecord(ledger, row, takeTokens, takeCost, record.at, record.bucket, 0, withDay)
+        delta = tokenDelta(delta, takeTokens)
+        deltaCost -= takeCost
+        record.tokens = tokenDelta(record.tokens, takeTokens)
+        record.cost -= takeCost
+      }
+      if (!tokenAny(record.tokens) && record.cost <= 0) list.shift()
+      else break
+    }
+    if (list && list.length === 0) recent.delete(row.id)
+
+    if (tokenAny(delta) || deltaCost > 0) {
+      addUsageRecord(ledger, row, delta, deltaCost, ts, "_unattributed", 0, withDay)
+    }
+
+    row.accounted = tokenAdd(row.accounted, tokenDelta(high, row.accounted))
+    row.accountedCost = highCost
+  }
+
+  row.tokens = tokenMax(row.tokens, high)
+  row.cost = Math.max(row.cost, highCost)
+}
+
+function addStep(
+  ledger: Ledger,
+  row: SessionRow,
+  recent: Map<string, RecentRecord[]>,
+  tokens: Tokens,
+  cost: number,
+  ts: number,
+  bucket: string,
+) {
+  row.steps += 1
+  row.stepTotal = tokenAdd(row.stepTotal, tokens)
+  row.stepCost += cost
+  addRecent(row, recent, { at: ts, tokens, cost, bucket })
+
+  const high = tokenMax(row.snapshot, tokenAdd(row.stepTotal, row.auxTotal))
+  const highCost = Math.max(row.snapshotCost, row.stepCost + row.auxCost)
+  row.tokens = tokenMax(row.tokens, high)
+  row.cost = Math.max(row.cost, highCost)
+}
+
+function addAux(
+  row: SessionRow,
+  recent: Map<string, RecentRecord[]>,
+  tokens: Tokens,
+  cost: number,
+  ts: number,
+  source: string,
+) {
+  row.auxTotal = tokenAdd(row.auxTotal, tokens)
+  row.auxCost += cost
+  addRecent(row, recent, { at: ts, tokens, cost, bucket: `_auxiliary/${source || "unknown"}` })
+}
+
+function upsertFromInfo(
+  ledger: Ledger,
+  recent: Map<string, RecentRecord[]>,
+  info: any,
+  directory: string,
+  now: number,
+  historical = false,
+) {
+  const id = String(info?.id ?? info?.sessionID ?? "")
+  if (!id) return
+  let row = ledger.sessions[id]
+  if (!row) {
+    row = createRow(info, directory, now)
+    ledger.sessions[id] = row
+  } else {
+    if (info?.title) row.title = String(info.title)
+    if (info?.parentID) row.parentID = info.parentID
+    if (info?.projectID) row.projectID = info.projectID
+    if (info?.model) row.currentModel = modelKey(info.model)
+    row.updated = Math.max(row.updated, n(info?.time?.updated) || now)
+    row.lastSeen = Math.max(row.lastSeen, now)
+  }
+  applySnapshot(ledger, row, recent, info?.tokens, info?.cost, n(info?.time?.updated) || now, !historical)
+}
+
+export default Plugin.define({
+  id: "opencode.token-ledger",
+  async setup(ctx) {
+    const directory = normalizePath(ctx.location?.directory ?? process.cwd())
+    const projectID = ctx.location?.project?.id
+    const hash = locationHash(directory)
+    const instanceID = `${process.pid}-${Math.random().toString(36).slice(2)}`
+    const globalKey = `__opencode_token_ledger_${hash}`
+
+    const dir = dataRoot()
+    const filePath = join(dir, `ledger-${hash}.json`)
+    const lockPath = join(dir, `ledger-${hash}.lock`)
+    const storageKey = `ledger/v1/${hash}`
+
+    let ledger: Ledger | null = null
+    let recent = new Map<string, RecentRecord[]>()
+    let leader = false
+    let localLeader = false
+    let stopped = false
+    let dirty = false
+    let flushTimer: ReturnType<typeof setTimeout> | undefined
+    let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+    let takeoverTimer: ReturnType<typeof setInterval> | undefined
+
+    const log = (...args: unknown[]) => console.log("[token-ledger]", ...args)
+
+    async function ensureDir() {
+      await mkdir(dir, { recursive: true })
+    }
+
+    async function readLedgerFile(): Promise<Ledger | null> {
+      try {
+        const text = await readFile(filePath, "utf8")
+        const parsed = JSON.parse(text) as Ledger
+        if (parsed?.version !== VERSION || !parsed.sessions) return null
+        return parsed
+      } catch {
+        return null
+      }
+    }
+
+    async function readLedgerStorage(): Promise<Ledger | null> {
+      try {
+        const value = (await ctx.storage.get(storageKey)) as Ledger | undefined
+        if (!value || value.version !== VERSION || !value.sessions) return null
+        return value
+      } catch {
+        return null
+      }
+    }
+
+    async function writeLedgerFile(value: Ledger, sync = false) {
+      await ensureDir()
+      const json = JSON.stringify(value, null, 2)
+      if (sync) {
+        writeFileSync(filePath, json)
+        return
+      }
+      const tmp = `${filePath}.${process.pid}.tmp`
+      await writeFile(tmp, json)
+      await rename(tmp, filePath)
+    }
+
+    function touch() {
+      dirty = true
+      if (flushTimer) return
+      flushTimer = setTimeout(() => {
+        flushTimer = undefined
+        void flush()
+      }, FLUSH_DELAY)
+    }
+
+    async function flush() {
+      if (!leader || !ledger || !dirty || stopped) return
+      dirty = false
+      // A CLI import may have rebuilt days/models on disk while this process
+      // was running. Adopt that newer snapshot instead of overwriting it; the
+      // next usage snapshot re-attributes anything that happened since.
+      const external = await readLedgerFile()
+      if (external?.syncedAt && external.syncedAt > (ledger.syncedAt ?? 0)) {
+        ledger = external
+        recent.clear()
+      }
+      const value = ledger
+      value.updatedAt = Date.now()
+      for (const row of Object.values(value.sessions)) recentPrune(row, recent, value.updatedAt)
+      summarize(value)
+      try {
+        await ctx.storage.set(storageKey, value)
+      } catch (error) {
+        log("storage write failed", error)
+      }
+      try {
+        await writeLedgerFile(value)
+      } catch (error) {
+        log("file write failed", error)
+      }
+    }
+
+    async function flushNow() {
+      if (!leader || !ledger) return
+      dirty = true
+      await flush()
+    }
+
+    async function listSessions(): Promise<any[]> {
+      const all: any[] = []
+      let cursor: any = undefined
+      for (let page = 0; page < 200; page++) {
+        const result: any = await ctx.session.list({ directory, limit: 100, cursor })
+        const data = Array.isArray(result) ? result : result?.data
+        if (Array.isArray(data)) all.push(...data)
+        cursor = result?.cursor?.next
+        if (!cursor) break
+      }
+      return all
+    }
+
+    async function backfill() {
+      if (!ledger) return
+      try {
+        const infos = await listSessions()
+        const now = Date.now()
+        for (const info of infos) upsertFromInfo(ledger, recent, info, directory, now, true)
+        ledger.backfilledAt = Date.now()
+        summarize(ledger)
+        touch()
+      } catch (error) {
+        log("backfill failed", error)
+      }
+    }
+
+    function releaseGlobalLeader() {
+      const g = globalThis as any
+      if (g[globalKey] === instanceID) delete g[globalKey]
+    }
+
+    async function acquireLock(): Promise<boolean> {
+      await ensureDir()
+      try {
+        const handle = await open(lockPath, "wx")
+        await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now(), id: instanceID }))
+        await handle.close()
+        return true
+      } catch {
+        // Another process may own the lock. Take over only if it is stale.
+        try {
+          const text = await readFile(lockPath, "utf8")
+          const info = JSON.parse(text)
+          if (Date.now() - n(info?.at) > LOCK_STALE) {
+            await unlink(lockPath).catch(() => {})
+            return await acquireLock()
+          }
+        } catch {
+          await unlink(lockPath).catch(() => {})
+          return await acquireLock()
+        }
+        return false
+      }
+    }
+
+    async function heartbeat() {
+      try {
+        const text = await readFile(lockPath, "utf8")
+        const info = JSON.parse(text)
+        if (info?.id !== instanceID) return
+        await writeFile(lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), id: instanceID }))
+      } catch {}
+    }
+
+    async function releaseLock() {
+      try {
+        const text = await readFile(lockPath, "utf8")
+        const info = JSON.parse(text)
+        if (info?.id === instanceID) await unlink(lockPath)
+      } catch {}
+    }
+
+    async function becomeLeader() {
+      if (leader || stopped) return
+      const acquired = await acquireLock()
+      if (!acquired || stopped) return
+
+      const file = await readLedgerFile()
+      const stored = await readLedgerStorage()
+      let loaded: Ledger | null = null
+      if (file && stored) loaded = (file.updatedAt ?? 0) >= (stored.updatedAt ?? 0) ? file : stored
+      else loaded = file ?? stored
+      if (!loaded) loaded = emptyLedger(directory, projectID)
+
+      if (loaded.location?.directory !== directory) {
+        // A stale or copied file for another folder: keep the data but relabel
+        // the location so the report can still group it.
+        loaded.location = { ...loaded.location, directory, key: hash, projectID }
+      }
+      loaded.version = VERSION
+      // v2: stop backfilled history from fabricating daily buckets. Old
+      // ledgers attributed whole session lifetimes to their last-active day,
+      // which made "today" meaningless. Clear the affected buckets once.
+      if ((loaded.daysVersion ?? 0) < 2) {
+        loaded.days = {}
+        loaded.daysVersion = 2
+      }
+      ledger = loaded
+      leader = true
+      log("writer active", directory)
+
+      heartbeatTimer = setInterval(() => void heartbeat(), LOCK_HEARTBEAT)
+      await backfill()
+      // Catch anything that happened during the backfill.
+      touch()
+    }
+
+    // Only one plugin instance in this process may act as the local leader.
+    // Multiple instances are normal: OpenCode loads a global plugin once per
+    // known project, and every instance receives every event.
+    const g = globalThis as any
+    if (g[globalKey] === undefined) {
+      g[globalKey] = instanceID
+      localLeader = true
+    }
+
+    if (localLeader) await becomeLeader()
+
+    // A follower retries occasionally in case the leader goes away. It stays
+    // subscribed to events so it can take over without a restart.
+    if (!leader) {
+      takeoverTimer = setInterval(() => {
+        if (stopped || leader) return
+        const current = (globalThis as any)[globalKey]
+        if (current === undefined || current === instanceID) {
+          ;(globalThis as any)[globalKey] = instanceID
+          localLeader = true
+          void becomeLeader()
+        }
+      }, 20_000)
+    }
+
+    function knownDirectory(sessionID: string): string | undefined {
+      return ledger?.sessions[sessionID]?.directory
+    }
+
+    function isMine(sessionID: string, event: any): boolean {
+      const eventDir = event?.location?.directory ?? event?.data?.location?.directory
+      if (eventDir) return normalizePath(String(eventDir)) === directory
+      const known = knownDirectory(sessionID)
+      if (known) return normalizePath(known) === directory
+      return true // resolve below
+    }
+
+    async function resolveRow(sessionID: string, event: any): Promise<SessionRow | undefined> {
+      if (!ledger) return undefined
+      const existing = ledger.sessions[sessionID]
+      if (existing) return existing
+
+      // We may see a usage event before any session.created/step event for a
+      // session that predates the plugin. Resolve it once through the local
+      // API so it lands in the right folder ledger.
+      try {
+        const result: any = await ctx.session.get({ sessionID })
+        const info = result?.data ?? result
+        if (!info) return undefined
+        const infoDir = normalizePath(String(info?.location?.directory ?? directory))
+        if (infoDir !== directory) return undefined
+        upsertFromInfo(ledger, recent, info, directory, Date.now())
+        return ledger.sessions[sessionID]
+      } catch {
+        return undefined
+      }
+    }
+
+    function seenEvent(ledgerValue: Ledger, key: string): boolean {
+      if (ledgerValue.seenEvents.includes(key)) return true
+      ledgerValue.seenEvents.push(key)
+      if (ledgerValue.seenEvents.length > MAX_SEEN) ledgerValue.seenEvents.splice(0, ledgerValue.seenEvents.length - MAX_SEEN)
+      return false
+    }
+
+    function seenStep(ledgerValue: Ledger, key: string): boolean {
+      if (ledgerValue.seenSteps.includes(key)) return true
+      ledgerValue.seenSteps.push(key)
+      if (ledgerValue.seenSteps.length > MAX_SEEN) ledgerValue.seenSteps.splice(0, ledgerValue.seenSteps.length - MAX_SEEN)
+      return false
+    }
+
+    const modelByMessage = new Map<string, string>()
+
+    async function handle(event: any) {
+      if (!leader || !ledger) return
+      const data = event?.data ?? {}
+      const sessionID: string | undefined = data.sessionID ?? data.id
+      if (!sessionID) return
+      if (!isMine(sessionID, event)) return
+
+      const now = Date.now()
+      let row = ledger.sessions[sessionID]
+
+      switch (event.type) {
+        case "session.created": {
+          if (seenEvent(ledger, `created:${event.id}`)) return
+          const eventDir = String(data?.location?.directory ?? event?.location?.directory ?? directory)
+          if (normalizePath(eventDir) !== directory) return
+          row = ledger.sessions[sessionID]
+          if (!row) {
+            row = createRow(
+              {
+                id: sessionID,
+                title: data.title,
+                projectID: data.projectID,
+                parentID: data.parentID,
+                model: data.model,
+                time: { created: event.created, updated: event.created },
+              },
+              directory,
+              now,
+            )
+            ledger.sessions[sessionID] = row
+          }
+          if (data.title) row.title = String(data.title)
+          row.lastSeen = now
+          touch()
+          return
+        }
+
+        case "session.forked": {
+          if (seenEvent(ledger, `forked:${event.id}`)) return
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          try {
+            const result: any = await ctx.session.get({ sessionID })
+            const info = result?.data ?? result
+            const cumulative = tokensFrom(info?.tokens)
+            row.baseline = tokenMax(row.baseline, cumulative)
+            row.baselineCost = Math.max(row.baselineCost, n(info?.cost))
+            row.snapshot = zeroTokens()
+            row.snapshotCost = 0
+            row.accounted = zeroTokens()
+            row.accountedCost = 0
+            row.stepTotal = zeroTokens()
+            row.stepCost = 0
+            row.auxTotal = zeroTokens()
+            row.auxCost = 0
+            row.tokens = zeroTokens()
+            row.cost = 0
+            row.forkedFrom = data.parentID
+            recent.delete(sessionID)
+            touch()
+          } catch {}
+          return
+        }
+
+        case "session.renamed": {
+          if (seenEvent(ledger, `renamed:${event.id}`)) return
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          row.title = String(data.title ?? row.title)
+          row.lastSeen = now
+          touch()
+          return
+        }
+
+        case "session.model.selected": {
+          if (seenEvent(ledger, `model:${event.id}`)) return
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          row.currentModel = modelKey(data.model)
+          touch()
+          return
+        }
+
+        case "session.step.started": {
+          if (seenEvent(ledger, `started:${event.id}`)) return
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          const key = data.assistantMessageID
+          if (key && data.model) modelByMessage.set(key, modelKey(data.model))
+          row.currentModel = data.model ? modelKey(data.model) : row.currentModel
+          row.lastSeen = now
+          return
+        }
+
+        case "session.step.ended": {
+          const key = `ended:${data.assistantMessageID ?? event.id}`
+          if (seenStep(ledger, key)) return
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          const tokens = tokensFrom(data.tokens)
+          const cost = n(data.cost)
+          const model = (data.assistantMessageID && modelByMessage.get(data.assistantMessageID)) || row.currentModel || "_unknown"
+          addStep(ledger, row, recent, tokens, cost, n(event.created) || now, model)
+          row.lastSeen = now
+          touch()
+          return
+        }
+
+        case "session.usage.recorded": {
+          if (seenEvent(ledger, `recorded:${event.id ?? `${sessionID}:${event.created}`}`)) return
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          addAux(row, recent, tokensFrom(data.tokens), n(data.cost), n(event.created) || now, data.source)
+          row.lastSeen = now
+          touch()
+          return
+        }
+
+        case "session.usage.updated": {
+          // Cumulative snapshots are idempotent; no event-id dedupe needed.
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          applySnapshot(ledger, row, recent, data.tokens, data.cost, now)
+          row.lastSeen = now
+          touch()
+          return
+        }
+
+        case "session.moved": {
+          if (seenEvent(ledger, `moved:${event.id}`)) return
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          const newDir = data?.location?.directory
+          if (newDir) row.directory = String(newDir)
+          if (data.projectID) row.projectID = data.projectID
+          row.lastSeen = now
+          touch()
+          return
+        }
+
+        case "session.deleted": {
+          if (seenEvent(ledger, `deleted:${event.id}`)) return
+          row = await resolveRow(sessionID, event)
+          if (!row) return
+          row.deleted = true
+          row.lastSeen = now
+          touch()
+          void flushNow()
+          return
+        }
+
+        case "session.idle":
+        case "session.execution.succeeded":
+        case "session.execution.failed":
+        case "session.execution.interrupted": {
+          touch()
+          if (event.type === "session.idle") void flushNow()
+          return
+        }
+
+        default:
+          return
+      }
+    }
+
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+          try {
+            await handle(event)
+          } catch (error) {
+            log("event handling failed", (event as any)?.type, error)
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) log("event stream failed", error)
+      }
+    })()
+
+    // Ensure the folder exists even if this instance is a follower; the TUI
+    // and CLI can then show an empty ledger instead of failing.
+    await ensureDir().catch(() => {})
+
+    return () => {
+      stopped = true
+      controller.abort()
+      if (flushTimer) clearTimeout(flushTimer)
+      if (heartbeatTimer) clearInterval(heartbeatTimer)
+      if (takeoverTimer) clearInterval(takeoverTimer)
+      if (leader && ledger) {
+        let external: Ledger | null = null
+        try {
+          external = JSON.parse(readFileSync(filePath, "utf8")) as Ledger
+        } catch {}
+        const newer = external?.syncedAt && external.syncedAt > (ledger.syncedAt ?? 0)
+        if (!newer) {
+          try {
+            ledger.updatedAt = Date.now()
+            summarize(ledger)
+            writeFileSync(filePath, JSON.stringify(ledger, null, 2))
+          } catch {}
+          void ctx.storage.set(storageKey, ledger).catch(() => {})
+        }
+        void releaseLock()
+      }
+      releaseGlobalLeader()
+    }
+  },
+})

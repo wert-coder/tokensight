@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# Live ledgers and the refreshed price cache are user data, never committed.
+ledger-*.json
+ledger-*.lock
+pricing.cache.json
+!test/fixtures/
+
+# Local test output.
+test/.tmp/

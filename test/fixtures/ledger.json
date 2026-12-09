@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "location": {
+    "directory": "/tmp/token-ledger-demo",
+    "key": "demo"
+  },
+  "createdAt": 1796812800000,
+  "updatedAt": 1796812800000,
+  "backfilledAt": 1796812800000,
+  "daysVersion": 1,
+  "sessions": {
+    "ses_tokenledgerdemo0001": {
+      "id": "ses_tokenledgerdemo0001",
+      "title": "Demo session",
+      "directory": "/tmp/token-ledger-demo",
+      "created": 1796812800000,
+      "updated": 1796812800000,
+      "firstSeen": 1796812800000,
+      "lastSeen": 1796812800000,
+      "tokens": {
+        "input": 1000000,
+        "output": 100000,
+        "reasoning": 50000,
+        "cacheRead": 2000000,
+        "cacheWrite": 0
+      },
+      "cost": 0,
+      "accounted": {
+        "input": 1000000,
+        "output": 100000,
+        "reasoning": 50000,
+        "cacheRead": 2000000,
+        "cacheWrite": 0
+      },
+      "accountedCost": 0,
+      "stepTotal": {
+        "input": 1000000,
+        "output": 100000,
+        "reasoning": 50000,
+        "cacheRead": 2000000,
+        "cacheWrite": 0
+      },
+      "stepCost": 0,
+      "auxTotal": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "auxCost": 0,
+      "snapshot": {
+        "input": 1000000,
+        "output": 100000,
+        "reasoning": 50000,
+        "cacheRead": 2000000,
+        "cacheWrite": 0
+      },
+      "snapshotCost": 0,
+      "baseline": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "baselineCost": 0,
+      "currentModel": "opencode/deepseek-v4.1-flash-free#max",
+      "models": {
+        "opencode/deepseek-v4.1-flash-free#max": {
+          "tokens": {
+            "input": 1000000,
+            "output": 100000,
+            "reasoning": 50000,
+            "cacheRead": 2000000,
+            "cacheWrite": 0
+          },
+          "cost": 0,
+          "count": 3
+        }
+      },
+      "steps": 3,
+      "deleted": false
+    }
+  },
+  "days": {
+    "2026-12-09": {
+      "tokens": {
+        "input": 1000000,
+        "output": 100000,
+        "reasoning": 50000,
+        "cacheRead": 2000000,
+        "cacheWrite": 0
+      },
+      "cost": 0,
+      "count": 3
+    }
+  },
+  "models": {
+    "opencode/deepseek-v4.1-flash-free#max": {
+      "tokens": {
+        "input": 1000000,
+        "output": 100000,
+        "reasoning": 50000,
+        "cacheRead": 2000000,
+        "cacheWrite": 0
+      },
+      "cost": 0,
+      "count": 3
+    }
+  },
+  "totals": {
+    "tokens": {
+      "input": 1000000,
+      "output": 100000,
+      "reasoning": 50000,
+      "cacheRead": 2000000,
+      "cacheWrite": 0
+    },
+    "cost": 0,
+    "count": 3,
+    "sessions": 1,
+    "deletedSessions": 0,
+    "steps": 3
+  },
+  "seenEvents": [],
+  "seenSteps": []
+}

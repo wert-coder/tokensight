@@ -1,0 +1,43 @@
+{
+  "name": "opencode-token-ledger",
+  "version": "0.1.0",
+  "description": "Permanent token, cost, and list-price value tracking for OpenCode, with a /tokens TUI and a standalone CLI.",
+  "license": "MIT",
+  "author": "wert-coder",
+  "bin": {
+    "opencode-tokens": "bin/opencode-tokens"
+  },
+  "files": [
+    "bin/",
+    "index.ts",
+    "tui.tsx",
+    "pricing.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "check": "bash scripts/check.sh",
+    "test": "bash test/smoke.sh"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "tokens",
+    "cost",
+    "usage",
+    "tui",
+    "cli",
+    "observability"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wert-coder/opencode-token-ledger.git"
+  },
+  "bugs": {
+    "url": "https://github.com/wert-coder/opencode-token-ledger/issues"
+  },
+  "homepage": "https://github.com/wert-coder/opencode-token-ledger#readme"
+}

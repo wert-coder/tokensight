@@ -1,0 +1,1018 @@
+/**
+ * OpenCode token ledger — TUI part.
+ *
+ * Adds:
+ *   /tokens        local report dialog (zero model tokens)
+ *   palette entry  "Token Ledger: Show usage report"
+ *   footer status  compact current-session token total
+ *
+ * Reads the JSON files written by the server part. If the ledger files are
+ * missing it falls back to the live session data the TUI already has.
+ */
+
+import { Plugin } from "@opencode/plugin/tui"
+import { readFile, readdir } from "node:fs/promises"
+import { homedir } from "node:os"
+import { basename, join } from "node:path"
+import fallbackPricing from "./pricing.json"
+
+type Tokens = {
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+type Usage = { tokens: Tokens; cost: number; count: number }
+
+type Row = {
+  id: string
+  title: string
+  directory: string
+  updated: number
+  tokens: Tokens
+  cost: number
+  value?: number
+  steps: number
+  deleted?: boolean
+  currentModel?: string
+  models?: Record<string, Usage>
+}
+
+type Price = {
+  input: number
+  output: number
+  reasoning?: number
+  cacheRead: number
+  cacheWrite: number
+  label?: string
+  provider?: string
+}
+
+type Pricing = {
+  source?: string
+  refreshedAt?: string
+  note?: string
+  prices: Record<string, Price>
+}
+
+type Ledger = {
+  version: number
+  location: { directory: string; key: string }
+  updatedAt: number
+  sessions: Record<string, any>
+  days: Record<string, Usage>
+  models: Record<string, Usage>
+  totals: Usage & { sessions: number; deletedSessions: number; steps: number }
+}
+
+type Report = {
+  updatedAt: number
+  sessions: Map<string, Row>
+  days: Record<string, Usage>
+  models: Record<string, Usage>
+  current?: Row
+  currentTitle: string
+  totals: Usage
+  value: number
+  blended: number
+  pricedTokens: number
+  pricingSource: string
+  modelValues: Record<string, number>
+  today: Usage
+  week: Usage
+  sessionCount: number
+  deletedCount: number
+  steps: number
+}
+
+const zeroTokens = (): Tokens => ({ input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 })
+const zeroUsage = (): Usage => ({ tokens: zeroTokens(), cost: 0, count: 0 })
+const n = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
+
+function tokensFrom(value: any): Tokens {
+  return {
+    input: n(value?.input),
+    output: n(value?.output),
+    reasoning: n(value?.reasoning),
+    cacheRead: n(value?.cache?.read ?? value?.cacheRead),
+    cacheWrite: n(value?.cache?.write ?? value?.cacheWrite),
+  }
+}
+
+function tokenAdd(a: Tokens, b: Tokens): Tokens {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    reasoning: a.reasoning + b.reasoning,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+  }
+}
+
+function tokenDelta(a: Tokens, b: Tokens): Tokens {
+  return {
+    input: Math.max(0, a.input - b.input),
+    output: Math.max(0, a.output - b.output),
+    reasoning: Math.max(0, a.reasoning - b.reasoning),
+    cacheRead: Math.max(0, a.cacheRead - b.cacheRead),
+    cacheWrite: Math.max(0, a.cacheWrite - b.cacheWrite),
+  }
+}
+
+function tokenTotal(t: Tokens): number {
+  return t.input + t.output + t.reasoning + t.cacheRead + t.cacheWrite
+}
+
+function usageAdd(target: Usage, tokens: Tokens, cost: number, count = 0): Usage {
+  target.tokens = tokenAdd(target.tokens, tokens)
+  target.cost += cost
+  target.count += count
+  return target
+}
+
+function dayKey(ts: number): string {
+  const date = new Date(ts)
+  const month = String(date.getMonth() + 1).padStart(2, "0")
+  const day = String(date.getDate()).padStart(2, "0")
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+function dayLabel(key: string): string {
+  const today = dayKey(Date.now())
+  if (key === today) return "Today"
+  const yesterday = dayKey(Date.now() - 86_400_000)
+  if (key === yesterday) return "Yesterday"
+  const date = new Date(`${key}T12:00:00`)
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+}
+
+function dataRoot(): string {
+  const xdg = process.env.XDG_DATA_HOME
+  const base = xdg && xdg.length > 0 ? xdg : join(homedir(), ".local", "share")
+  return join(base, "opencode", "token-ledger")
+}
+
+function compact(value: number): string {
+  const abs = Math.abs(value)
+  if (abs >= 1_000_000_000) return `${trim(value / 1_000_000_000)}B`
+  if (abs >= 1_000_000) return `${trim(value / 1_000_000)}M`
+  if (abs >= 1_000) return `${trim(value / 1_000)}k`
+  return String(Math.round(value))
+}
+
+function trim(value: number): string {
+  return value
+    .toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2)
+    .replace(/(\.\d*?)0+$/, "$1")
+    .replace(/\.$/, "")
+}
+
+function money(value: number): string {
+  if (value === 0) return "$0.00"
+  if (value < 0.01) return `$${value.toFixed(4)}`
+  return `$${value.toFixed(2)}`
+}
+
+function valueLabel(value: number): string {
+  return value > 0 ? `≈ ${money(value)}` : "—"
+}
+
+function valueCompact(value: number): string {
+  return value > 0 ? `≈${money(value)}` : "—"
+}
+
+async function loadPricing(): Promise<Pricing> {
+  try {
+    const parsed = JSON.parse(await readFile(join(dataRoot(), "pricing.json"), "utf8")) as Pricing
+    if (parsed?.prices && typeof parsed.prices === "object" && Object.keys(parsed.prices).length > 0) return parsed
+  } catch {}
+  return fallbackPricing as Pricing
+}
+
+function priceKey(key: string): string {
+  let value = String(key || "").toLowerCase()
+  const variant = value.indexOf("#")
+  if (variant >= 0) value = value.slice(0, variant)
+  if (value.includes("/")) value = value.slice(value.lastIndexOf("/") + 1)
+  return value
+}
+
+function priceFor(key: string, pricing: Pricing): Price | undefined {
+  let id = priceKey(key)
+  const seen = new Set<string>()
+  while (id && !seen.has(id)) {
+    seen.add(id)
+    if (pricing.prices[id]) return pricing.prices[id]
+    if (id.endsWith("-free")) {
+      id = id.slice(0, -5)
+      continue
+    }
+    break
+  }
+  return undefined
+}
+
+function valueOf(tokens: Tokens, price: Price): number {
+  return (
+    (tokens.input * (price.input ?? 0) +
+      tokens.output * (price.output ?? 0) +
+      tokens.reasoning * (price.reasoning ?? price.output ?? 0) +
+      tokens.cacheRead * (price.cacheRead ?? 0) +
+      tokens.cacheWrite * (price.cacheWrite ?? 0)) /
+    1_000_000
+  )
+}
+
+function modelsTokens(models?: Record<string, Usage>): number {
+  let total = 0
+  for (const usage of Object.values(models ?? {})) total += tokenTotal(tokensFrom(usage?.tokens))
+  return total
+}
+
+function modelValue(key: string, usage: Usage, pricing: Pricing, blended: number): number {
+  const price = priceFor(key, pricing)
+  if (price) return valueOf(tokensFrom(usage.tokens), price)
+  if (usage.cost > 0) return usage.cost
+  return blended * tokenTotal(tokensFrom(usage.tokens))
+}
+
+function sessionValue(row: Row, pricing: Pricing, blended: number): number {
+  const total = tokenTotal(row.tokens)
+  if (total <= 0) return 0
+  let value = 0
+  let covered = 0
+  for (const [key, usage] of Object.entries(row.models ?? {})) {
+    const usageTokens = tokensFrom(usage?.tokens)
+    const usageTotal = tokenTotal(usageTokens)
+    if (usageTotal <= 0) continue
+    covered += usageTotal
+    value += modelValue(key, usage, pricing, blended)
+  }
+  if (covered > 0) {
+    if (total > covered) value += blended * (total - covered)
+    return value
+  }
+  return modelValue(row.currentModel ?? "_unknown", { tokens: row.tokens, cost: row.cost }, pricing, blended)
+}
+
+function pricedTotals(models: Record<string, Usage>, pricing: Pricing) {
+  let pricedTokens = 0
+  let pricedValue = 0
+  for (const [key, usage] of Object.entries(models)) {
+    const tokens = tokensFrom(usage?.tokens)
+    const total = tokenTotal(tokens)
+    const price = priceFor(key, pricing)
+    if (!price || total <= 0) continue
+    pricedTokens += total
+    pricedValue += valueOf(tokens, price)
+  }
+  return { pricedTokens, pricedValue, blended: pricedTokens > 0 ? pricedValue / pricedTokens : 0 }
+}
+
+function resize(text: string, width: number): string {
+  if (text.length <= width) return text.padEnd(width)
+  if (width <= 1) return text.slice(0, width)
+  return `${text.slice(0, width - 1)}…`
+}
+
+function modelKey(model: any): string {
+  if (!model?.providerID || !model?.id) return "_unknown"
+  return `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
+}
+
+function emptyLedger(): Ledger {
+  return {
+    version: 1,
+    location: { directory: "", key: "" },
+    updatedAt: 0,
+    sessions: {},
+    days: {},
+    models: {},
+    totals: { ...zeroUsage(), sessions: 0, deletedSessions: 0, steps: 0 },
+  }
+}
+
+async function readLedgers(): Promise<Ledger[]> {
+  let files: string[] = []
+  try {
+    files = (await readdir(dataRoot())).filter((name) => name.endsWith(".json"))
+  } catch {
+    return []
+  }
+  const ledgers: Ledger[] = []
+  for (const file of files) {
+    try {
+      const value = JSON.parse(await readFile(join(dataRoot(), file), "utf8")) as Ledger
+      if (value?.version === 1 && value.sessions) ledgers.push(value)
+    } catch {}
+  }
+  return ledgers
+}
+
+function mergeSessions(ledgers: Ledger[]): Map<string, Row> {
+  const rows = new Map<string, Row>()
+  for (const ledger of ledgers) {
+    for (const [id, raw] of Object.entries(ledger.sessions ?? {})) {
+      if (!raw?.id) continue
+      const next: Row = {
+        id,
+        title: String(raw.title ?? ""),
+        directory: String(raw.directory ?? ""),
+        updated: n(raw.updated),
+        tokens: tokensFrom(raw.tokens),
+        cost: n(raw.cost),
+        steps: n(raw.steps),
+        deleted: raw.deleted === true,
+        currentModel: raw.currentModel ? String(raw.currentModel) : undefined,
+        models: raw.models && typeof raw.models === "object" ? (raw.models as Record<string, Usage>) : undefined,
+      }
+      const current = rows.get(id)
+      if (!current) {
+        rows.set(id, next)
+        continue
+      }
+      // Same session can appear in two folder files after a move. Keep the
+      // largest counters, which avoids losing usage when one copy is stale.
+      const merged: Row = {
+        ...current,
+        title: next.title || current.title,
+        directory: next.directory || current.directory,
+        updated: Math.max(current.updated, next.updated),
+        tokens: {
+          input: Math.max(current.tokens.input, next.tokens.input),
+          output: Math.max(current.tokens.output, next.tokens.output),
+          reasoning: Math.max(current.tokens.reasoning, next.tokens.reasoning),
+          cacheRead: Math.max(current.tokens.cacheRead, next.tokens.cacheRead),
+          cacheWrite: Math.max(current.tokens.cacheWrite, next.tokens.cacheWrite),
+        },
+        cost: Math.max(current.cost, next.cost),
+        steps: Math.max(current.steps, next.steps),
+        deleted: current.deleted && next.deleted,
+        currentModel: next.currentModel || current.currentModel,
+        models: modelsTokens(next.models) >= modelsTokens(current.models) ? next.models : current.models,
+      }
+      rows.set(id, merged)
+    }
+  }
+  return rows
+}
+
+function mergeUsage(ledgers: Ledger[], field: "days" | "models"): Record<string, Usage> {
+  const result: Record<string, Usage> = {}
+  for (const ledger of ledgers) {
+    for (const [key, value] of Object.entries(ledger[field] ?? {})) {
+      const entry = (result[key] ??= zeroUsage())
+      usageAdd(entry, tokensFrom(value?.tokens), n(value?.cost), n(value?.count))
+    }
+  }
+  return result
+}
+
+function sumDays(days: Record<string, Usage>, keys: string[]): Usage {
+  const result = zeroUsage()
+  for (const key of keys) {
+    const value = days[key]
+    if (!value) continue
+    result.tokens = tokenAdd(result.tokens, tokensFrom(value.tokens))
+    result.cost += n(value.cost)
+    result.count += n(value.count)
+  }
+  return result
+}
+
+function lastKeys(count: number): string[] {
+  const keys: string[] = []
+  for (let index = 0; index < count; index++) keys.push(dayKey(Date.now() - index * 86_400_000))
+  return keys
+}
+
+async function collect(context: any): Promise<Report> {
+  const ledgers = await readLedgers()
+  const sessions = mergeSessions(ledgers)
+  const days = mergeUsage(ledgers, "days")
+  const models = mergeUsage(ledgers, "models")
+  const live = context.data.session.list?.() ?? []
+
+  const route = context.ui.router.current()
+  const currentID = route?.type === "session" ? route.sessionID : undefined
+
+  let current: Row | undefined
+  let currentTitle = ""
+
+  for (const info of live) {
+    if (!info?.id) continue
+    const existing = sessions.get(info.id)
+    const liveTokens = tokensFrom(info.tokens)
+    const liveCost = n(info.cost)
+    const next: Row = {
+      id: info.id,
+      title: String(info.title ?? existing?.title ?? ""),
+      directory: String(info.location?.directory ?? existing?.directory ?? ""),
+      updated: n(info.time?.updated) || existing?.updated || Date.now(),
+      tokens: liveTokens,
+      cost: liveCost,
+      steps: existing?.steps ?? 0,
+      deleted: false,
+      currentModel: info.model ? modelKey(info.model) : existing?.currentModel,
+    }
+    if (!existing) {
+      sessions.set(info.id, next)
+    } else {
+      sessions.set(info.id, {
+        ...existing,
+        title: next.title || existing.title,
+        directory: next.directory || existing.directory,
+        updated: Math.max(existing.updated, next.updated),
+        tokens: {
+          input: Math.max(existing.tokens.input, next.tokens.input),
+          output: Math.max(existing.tokens.output, next.tokens.output),
+          reasoning: Math.max(existing.tokens.reasoning, next.tokens.reasoning),
+          cacheRead: Math.max(existing.tokens.cacheRead, next.tokens.cacheRead),
+          cacheWrite: Math.max(existing.tokens.cacheWrite, next.tokens.cacheWrite),
+        },
+        cost: Math.max(existing.cost, next.cost),
+        currentModel: next.currentModel || existing.currentModel,
+      })
+    }
+
+    // Unflushed usage: add the difference to today's bucket and the model
+    // bucket so the report stays useful between five-second flushes.
+    const before = existing ? existing.tokens : zeroTokens()
+    const delta = tokenDelta(liveTokens, before)
+    const deltaCost = Math.max(0, liveCost - (existing ? existing.cost : 0))
+    if (tokenTotal(delta) > 0 || deltaCost > 0) {
+      const key = dayKey(Date.now())
+      const entry = (days[key] ??= zeroUsage())
+      usageAdd(entry, delta, deltaCost)
+      const model = next.currentModel ?? "_unknown"
+      const modelEntry = (models[model] ??= zeroUsage())
+      usageAdd(modelEntry, delta, deltaCost)
+    }
+
+    if (info.id === currentID) {
+      current = sessions.get(info.id)
+      currentTitle = current?.title ?? ""
+    }
+  }
+
+  if (currentID && !current) {
+    const existing = sessions.get(currentID)
+    if (existing) {
+      current = existing
+      currentTitle = existing.title
+    }
+  }
+
+  const pricing = await loadPricing()
+  const modelPricing = pricedTotals(models, pricing)
+  const blended = modelPricing.blended
+  const modelValues: Record<string, number> = {}
+  for (const [key, usage] of Object.entries(models)) modelValues[key] = modelValue(key, usage, pricing, blended)
+
+  const totals = zeroUsage()
+  let sessionCount = 0
+  let deletedCount = 0
+  let steps = 0
+  let value = 0
+  for (const row of sessions.values()) {
+    if (row.deleted) deletedCount += 1
+    sessionCount += 1
+    steps += row.steps
+    totals.tokens = tokenAdd(totals.tokens, row.tokens)
+    totals.cost += row.cost
+    row.value = sessionValue(row, pricing, blended)
+    value += row.value
+  }
+
+  const today = sumDays(days, [dayKey(Date.now())])
+  const week = sumDays(days, lastKeys(7))
+  const updatedAt = Math.max(0, ...ledgers.map((ledger) => n(ledger.updatedAt)))
+
+  return {
+    updatedAt,
+    sessions,
+    days,
+    models,
+    current,
+    currentTitle,
+    totals,
+    value,
+    blended,
+    pricedTokens: modelPricing.pricedTokens,
+    pricingSource: pricing.source ?? "bundled",
+    modelValues,
+    today,
+    week,
+    sessionCount,
+    deletedCount,
+    steps,
+  }
+}
+
+function shortModel(key: string): string {
+  if (key === "_unknown") return "unknown model"
+  if (key === "_unattributed") return "unattributed history"
+  if (key.startsWith("_auxiliary/")) return `aux · ${key.slice("_auxiliary/".length)}`
+  const body = key.startsWith("opencode/") ? key.slice("opencode/".length) : key
+  // Variants make the common model names too long for the report column.
+  // Drop them here; JSON and CSV reports keep the full key.
+  return body.length > 25 && body.includes("#") ? body.slice(0, body.indexOf("#")) : body
+}
+
+function folderName(directory: string): string {
+  if (!directory) return "—"
+  const clean = directory.length > 1 ? directory.replace(/\/+$/, "") : directory
+  if (clean === homedir()) return "~"
+  return basename(clean) || clean
+}
+
+function ago(ts: number): string {
+  if (!ts) return "—"
+  const diff = Math.max(0, Date.now() - ts)
+  if (diff < 60_000) return "now"
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}d`
+  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+}
+
+function share(part: number, total: number): string {
+  if (!total || part <= 0) return "0%"
+  const pct = (part / total) * 100
+  if (pct < 1) return "<1%"
+  if (pct >= 10) return `${Math.round(pct)}%`
+  return `${pct.toFixed(1)}%`
+}
+
+function Rule(props: { color: any }) {
+  return <box width="100%" height={1} border={["bottom"]} borderColor={props.color} />
+}
+
+function SectionTitle(props: { title: string; hint?: string; base: any; faint: any }) {
+  return (
+    <box flexDirection="row" width="100%">
+      <text fg={props.base}>
+        <b>{props.title}</b>
+      </text>
+      {props.hint ? (
+        <text fg={props.faint} wrapMode="none" truncate={true}>
+          {`  ${props.hint}`}
+        </text>
+      ) : null}
+    </box>
+  )
+}
+
+function Bar(props: { fraction: number; width: number; fill: any; empty: any }) {
+  const width = Math.max(1, props.width)
+  const filled = props.fraction <= 0 ? 0 : Math.min(width, Math.max(1, Math.round(props.fraction * width)))
+  return (
+    <>
+      <text fg={props.fill}>{"█".repeat(filled)}</text>
+      <text fg={props.empty}>{"░".repeat(width - filled)}</text>
+    </>
+  )
+}
+
+function StatCard(props: {
+  label: string
+  value: string
+  note: string
+  accent: any
+  raised: any
+  muted: any
+  faint: any
+}) {
+  return (
+    <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
+      <box height={1} backgroundColor={props.accent} />
+      <box flexDirection="column" paddingX={1} backgroundColor={props.raised}>
+        <text fg={props.muted} wrapMode="none" truncate={true}>
+          <b>{props.label}</b>
+        </text>
+        <text fg={props.accent} wrapMode="none" truncate={true}>
+          <b>{props.value}</b>
+        </text>
+        <text fg={props.faint} wrapMode="none" truncate={true}>
+          {props.note}
+        </text>
+      </box>
+    </box>
+  )
+}
+
+function ReportView(props: { context: any; report: Report }) {
+  const terminalWidth = props.context.renderer?.width ?? 160
+  const terminalHeight = props.context.renderer?.height ?? 50
+  const theme = props.context.theme
+  const base = theme.text.base
+  const muted = theme.text.muted
+  const faint = theme.text.faint
+  const accent = theme.text.action?.primary?.base ?? base
+  const info = theme.text.feedback?.info?.base ?? accent
+  const good = theme.text.feedback?.success?.base ?? accent
+  const warn = theme.text.feedback?.warning?.base ?? muted
+  const rule = theme.border.base
+  const raised = theme.background?.raised?.high ?? theme.background?.raised?.base ?? theme.background?.base
+
+  const report = props.report
+  const updated = report.updatedAt
+    ? new Date(report.updatedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+    : "not flushed yet"
+
+  const totalTokens = tokenTotal(report.totals.tokens)
+  const currentTokens = report.current ? tokenTotal(report.current.tokens) : 0
+  const currentValue = report.current?.value ?? 0
+  const showCost = report.totals.cost > 0
+  const showValue = report.value > 0
+  const showValueColumn = !showCost && showValue
+  const todayValue = report.blended * tokenTotal(report.today.tokens)
+  const weekValue = report.blended * tokenTotal(report.week.tokens)
+  const pricedShare = totalTokens > 0 ? report.pricedTokens / totalTokens : 0
+  const valuePerBillion = totalTokens > 0 ? report.value / (totalTokens / 1_000_000_000) : 0
+
+  const topModels = Object.entries(report.models)
+    .map(([key, value]) => ({
+      key,
+      value,
+      total: tokenTotal(tokensFrom(value.tokens)),
+      valueUsd: report.modelValues[key] ?? 0,
+    }))
+    .filter((item) => item.total > 0)
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 7)
+
+  const allSessions = [...report.sessions.values()]
+    .map((row) => ({ row, total: tokenTotal(row.tokens) }))
+    .sort((a, b) => b.total - a.total)
+
+  const weekDays = lastKeys(7)
+  const activeDays = weekDays.filter((key) => tokenTotal(tokensFrom(report.days[key]?.tokens)) > 0).length
+  const weekTotal = tokenTotal(report.week.tokens)
+
+  let dayRows = weekDays.map((key) => ({
+    key,
+    total: tokenTotal(tokensFrom(report.days[key]?.tokens)),
+  }))
+  let dayHint = "last 7 days"
+  if (dayRows.every((item) => item.total === 0)) {
+    const keys = Object.keys(report.days)
+      .filter((key) => tokenTotal(tokensFrom(report.days[key]?.tokens)) > 0)
+      .sort()
+      .slice(-7)
+      .reverse()
+    if (keys.length > 0) {
+      dayRows = keys.map((key) => ({ key, total: tokenTotal(tokensFrom(report.days[key].tokens)) }))
+      dayHint = "latest recorded"
+    }
+  }
+  const shownDayTotal = dayRows.reduce((sum, item) => sum + item.total, 0)
+  const dayPeak = Math.max(1, ...dayRows.map((item) => item.total))
+  const modelPeak = Math.max(1, ...topModels.map((item) => item.total))
+  const modelCount = Object.values(report.models).filter((value) => tokenTotal(tokensFrom(value.tokens)) > 0).length
+
+  const currentModel = report.current?.currentModel ? shortModel(report.current.currentModel) : ""
+  const currentFolder = report.current ? folderName(report.current.directory) : ""
+  const currentBits = report.current
+    ? [
+        `in ${compact(report.current.tokens.input)}`,
+        `out ${compact(report.current.tokens.output)}`,
+        report.current.tokens.reasoning > 0 ? `reason ${compact(report.current.tokens.reasoning)}` : "",
+        `cache ${compact(report.current.tokens.cacheRead + report.current.tokens.cacheWrite)}`,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : ""
+
+  // The xlarge dialog is about 80% of the terminal, capped at 120 columns.
+  // Removing its two-column side padding leaves this much usable width.
+  const contentWidth = Math.min(96, Math.max(44, Math.floor(terminalWidth * 0.8) - 4))
+  const condensed = contentWidth < 88
+  const tight = contentWidth < 72
+  const compactCards = contentWidth < 76
+  const showCostColumn = showCost
+  const showFolderColumn = contentWidth >= 72
+  const showUpdatedColumn = contentWidth >= 56
+  const tableFixed =
+    5 + 9 + (showFolderColumn ? 13 : 0) + (showUpdatedColumn ? 8 : 0) + (showCostColumn || showValueColumn ? 9 : 0)
+  const titleWidth = Math.max(12, contentWidth - tableFixed)
+  const scrollHeight = Math.max(3, Math.min(12, terminalHeight - 36))
+
+  const moneyOrValue = (cost: number, value: number) => (showCost ? money(cost) : valueLabel(value))
+  const todayNote = compactCards
+    ? showCost
+      ? money(report.today.cost)
+      : `${valueLabel(todayValue)} · ${compact(report.today.count)}`
+    : `${moneyOrValue(report.today.cost, todayValue)} · ${compact(report.today.count)} steps`
+  const weekNote = compactCards
+    ? showCost
+      ? money(report.week.cost)
+      : `${valueLabel(weekValue)} · ${activeDays}d`
+    : `${moneyOrValue(report.week.cost, weekValue)} · ${activeDays}${condensed ? " days" : " active days"}`
+  const allNote = compactCards
+    ? showCost
+      ? money(report.totals.cost)
+      : `${valueLabel(report.value)} · ${report.sessionCount}`
+    : `${moneyOrValue(report.totals.cost, report.value)} · ${report.sessionCount} sessions`
+  const cacheShare = share(report.totals.tokens.cacheRead, totalTokens)
+  const tokenParts = condensed
+    ? [
+        `in ${compact(report.totals.tokens.input)}`,
+        `out ${compact(report.totals.tokens.output)}`,
+        `reason ${compact(report.totals.tokens.reasoning)}`,
+        `cache ${compact(report.totals.tokens.cacheRead)}`,
+      ]
+    : [
+        `input ${compact(report.totals.tokens.input)}`,
+        `output ${compact(report.totals.tokens.output)}`,
+        `reasoning ${compact(report.totals.tokens.reasoning)}`,
+        `cache read ${compact(report.totals.tokens.cacheRead)}`,
+      ]
+  if (report.totals.tokens.cacheWrite > 0) tokenParts.push(`write ${compact(report.totals.tokens.cacheWrite)}`)
+  const tokenLines =
+    contentWidth < 56
+      ? [tokenParts.slice(0, 2).join(" · "), `${tokenParts.slice(2).join(" · ")} ${cacheShare}`]
+      : [`${tokenParts.join(" · ")} ${cacheShare}`]
+  const activityBarWidth = condensed ? 12 : 20
+  const modelNameWidth = condensed ? (tight ? Math.max(6, Math.floor((contentWidth - 2) / 2) - 16) : 14) : 22
+  const modelBarWidth = condensed ? (tight ? 0 : 5) : 8
+  const columnWidth = Math.floor((contentWidth - 2) / 2)
+  const showActivityShare = columnWidth >= 26
+  const activityHint = tight ? (dayHint === "latest recorded" ? "latest" : "7 days") : dayHint
+  const modelHint =
+    modelCount > topModels.length
+      ? tight
+        ? `top ${topModels.length}/${modelCount}`
+        : `top ${topModels.length} of ${modelCount}${showValue ? " · ≈ value" : ""}`
+      : tight
+        ? showValue
+          ? "≈ value"
+          : "all time"
+        : showValue
+          ? "all time · ≈ list value"
+          : "all time"
+  if (report.sessionCount === 0) {
+    return (
+      <box flexDirection="column" padding={2} width="100%" alignItems="center" gap={1}>
+        <text fg={base}>
+          <b>Token Ledger</b>
+        </text>
+        <text fg={muted}>No usage recorded yet.</text>
+        <text fg={faint}>Send a message, then open /tokens again.</text>
+      </box>
+    )
+  }
+  return (
+    <box flexDirection="column" padding={1} paddingX={2} width="100%">
+      <box flexDirection="row" width="100%" justifyContent="space-between">
+        <box flexDirection="row">
+          <text fg={accent}>
+            <b>◆ TOKEN LEDGER</b>
+          </text>
+          <text fg={faint}>{tight ? "  local" : "  local · no model calls"}</text>
+        </box>
+        <text fg={faint}>{`updated ${updated}`}</text>
+      </box>
+      <box flexDirection="row" width="100%" justifyContent="space-between">
+        <text fg={muted}>
+          {`${report.sessionCount} sessions · ${compact(report.steps)}${tight ? " steps" : " assistant steps"}`}
+        </text>
+        <text fg={faint}>
+          {report.deletedCount > 0
+            ? `${report.deletedCount} removed${tight ? "" : " kept in history"}`
+            : tight
+              ? "history kept"
+              : "history survives compaction"}
+        </text>
+      </box>
+      <Rule color={rule} />
+
+      <box flexDirection="row" width="100%" gap={1} marginTop={1}>
+        <StatCard
+          label="TODAY"
+          value={compact(tokenTotal(report.today.tokens))}
+          note={todayNote}
+          accent={accent}
+          raised={raised}
+          muted={muted}
+          faint={faint}
+        />
+        <StatCard
+          label={tight ? "7 DAYS" : "LAST 7 DAYS"}
+          value={compact(weekTotal)}
+          note={weekNote}
+          accent={info}
+          raised={raised}
+          muted={muted}
+          faint={faint}
+        />
+        <StatCard
+          label="ALL TIME"
+          value={compact(totalTokens)}
+          note={allNote}
+          accent={good}
+          raised={raised}
+          muted={muted}
+          faint={faint}
+        />
+      </box>
+
+      {report.current && currentTokens > 0 ? (
+        <box flexDirection="column" border={["left"]} borderColor={accent} paddingLeft={2} marginTop={1}>
+          <box flexDirection="row" width="100%" justifyContent="space-between">
+            <text fg={accent}>
+              <b>CURRENT SESSION</b>
+            </text>
+            <text fg={base}>
+              <b>{compact(currentTokens)}</b>
+              <span fg={faint}> tokens</span>
+              {currentValue > 0 ? <span fg={faint}>{` · ${valueLabel(currentValue)}`}</span> : null}
+            </text>
+          </box>
+          <text fg={base} wrapMode="none" truncate={true}>
+            {report.currentTitle || report.current.title || report.current.id}
+          </text>
+          <text fg={faint} wrapMode="none" truncate={true}>
+            {[currentFolder, currentModel, currentBits].filter(Boolean).join(" · ")}
+          </text>
+        </box>
+      ) : null}
+
+      <box flexDirection="column" width="100%" marginTop={1}>
+        {tokenLines.map((line, index) => (
+          <box key={index} flexDirection="row" width="100%">
+            <text fg={muted}>{index === 0 ? "TOKENS " : "       "}</text>
+            <text fg={base}>{line}</text>
+          </box>
+        ))}
+      </box>
+      {showValue ? (
+        <box flexDirection="row" width="100%" marginTop={1}>
+          <text fg={muted}>VALUE </text>
+          <text fg={good}>
+            <b>{`≈ ${money(report.value)}`}</b>
+          </text>
+          <text fg={faint}>
+            {contentWidth >= 64
+              ? ` at published list prices · ${money(report.totals.cost)} spent${
+                  contentWidth >= 88 ? ` · ≈ ${money(valuePerBillion)}/B effective` : ""
+                }${pricedShare >= 0.995 ? "" : ` · ${share(report.pricedTokens, totalTokens)} priced`}`
+              : ` at list prices · ${money(report.totals.cost)} spent`}
+          </text>
+        </box>
+      ) : null}
+
+      <Rule color={rule} />
+
+      <box flexDirection="row" width="100%" gap={2} marginTop={1}>
+        <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
+          <SectionTitle title="ACTIVITY" hint={activityHint} base={base} faint={faint} />
+          {dayRows.map((item) => (
+            <box key={item.key} flexDirection="row" width="100%">
+              <text fg={muted} wrapMode="none" truncate={true}>
+                {resize(tight && dayLabel(item.key) === "Yesterday" ? "Yest." : dayLabel(item.key), tight ? 6 : 10)}
+              </text>
+              <Bar fraction={item.total / dayPeak} width={activityBarWidth} fill={info} empty={rule} />
+              <text fg={item.total > 0 ? base : faint}>
+                {compact(item.total).padStart(tight ? 6 : 8)}
+              </text>
+              {showActivityShare ? (
+                <text fg={faint}>{`  ${item.total > 0 ? share(item.total, shownDayTotal) : "—"}`}</text>
+              ) : null}
+            </box>
+          ))}
+        </box>
+
+        <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
+          <SectionTitle title="MODELS" hint={modelHint} base={base} faint={faint} />
+          {topModels.map((item) => (
+            <box key={item.key} flexDirection="row" width="100%">
+              <text
+                fg={item.key === "_unattributed" || item.key === "_unknown" ? warn : base}
+                wrapMode="none"
+                truncate={true}
+              >
+                {`${resize(shortModel(item.key), modelNameWidth)} `}
+              </text>
+              {modelBarWidth > 0 ? <Bar fraction={item.total / modelPeak} width={modelBarWidth} fill={good} empty={rule} /> : null}
+              <text fg={base}>{compact(item.total).padStart(tight ? 6 : 7)}</text>
+              {showValue ? (
+                <text fg={item.valueUsd > 0 ? good : faint}>{` ${valueCompact(item.valueUsd).padStart(8)}`}</text>
+              ) : (
+                <text fg={faint}>{`  ${share(item.total, totalTokens)}`}</text>
+              )}
+            </box>
+          ))}
+          {topModels.length === 0 ? <text fg={faint}>no model detail yet</text> : null}
+        </box>
+      </box>
+
+      <Rule color={rule} />
+
+      <box flexDirection="row" width="100%" justifyContent="space-between">
+        <text fg={base}>
+          <b>{`SESSIONS · ${allSessions.length}`}</b>
+        </text>
+        <text fg={faint}>{tight ? "↑/↓ scroll" : "sorted by tokens · ↑/↓ scroll"}</text>
+      </box>
+      <box flexDirection="row" width="100%">
+        <text fg={faint}>
+          {`${resize("#", 5)}${resize("SESSION", titleWidth)}` +
+            (showFolderColumn ? ` ${resize("FOLDER", 12)}` : "") +
+            ` ${"TOKENS".padStart(8)}` +
+            (showUpdatedColumn ? ` ${"UPDATED".padStart(7)}` : "") +
+            (showCostColumn ? ` ${"COST".padStart(8)}` : "") +
+            (showValueColumn ? ` ${"≈VALUE".padStart(8)}` : "")}
+        </text>
+      </box>
+      <scrollbox height={scrollHeight} focused={true} flexDirection="column">
+        {allSessions.map((item, index) => (
+          <box key={item.row.id} flexDirection="row" width="100%">
+            <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
+            <text fg={base} wrapMode="none" truncate={true}>
+              {resize(item.row.title || item.row.id, titleWidth)}
+            </text>
+            {showFolderColumn ? (
+              <text fg={muted} wrapMode="none" truncate={true}>
+                {" " + resize(folderName(item.row.directory), 12)}
+              </text>
+            ) : null}
+            <text fg={index < 3 ? good : base}>{" " + compact(item.total).padStart(8)}</text>
+            {showUpdatedColumn ? <text fg={faint}>{" " + ago(item.row.updated).padStart(7)}</text> : null}
+            {showCostColumn ? <text fg={muted}>{" " + money(item.row.cost).padStart(8)}</text> : null}
+            {showValueColumn ? (
+              <text fg={item.row.value && item.row.value > 0 ? good : faint}>
+                {" " + valueCompact(item.row.value ?? 0).padStart(8)}
+              </text>
+            ) : null}
+          </box>
+        ))}
+      </scrollbox>
+
+      <Rule color={rule} />
+      <box flexDirection="row" width="100%" justifyContent="space-between">
+        <text fg={faint}>{tight ? "Esc · ↑/↓ scroll" : "Esc closes · /tokens reopens · ↑/↓ scroll"}</text>
+        <text fg={faint}>{tight ? "" : "no model tokens used"}</text>
+      </box>
+    </box>
+  )
+}
+
+async function showReport(context: any) {
+  try {
+    const report = await collect(context)
+    context.ui.dialog.show(() => <ReportView context={context} report={report} />)
+    context.ui.dialog.set({ size: "xlarge", centered: true })
+  } catch (error) {
+    context.ui.dialog.alert({
+      title: "Token Ledger",
+      message: `Could not build the report.\n\n${String(error)}`,
+    })
+  }
+}
+
+function FooterStatus(props: { context: any; sessionID?: string; showDetails: boolean }) {
+  const theme = props.context.theme
+  const session = props.sessionID ? props.context.data.session.get(props.sessionID) : undefined
+  if (!session) return <text> </text>
+  const total = tokenTotal(tokensFrom(session.tokens))
+  if (total <= 0) return <text> </text>
+  return (
+    <text fg={theme.text.faint}>
+      {`${compact(total)} tok${props.showDetails ? ` · ${money(n(session.cost))}` : ""}`}
+    </text>
+  )
+}
+
+export default Plugin.define({
+  id: "opencode.token-ledger.tui",
+  setup(context) {
+    context.keymap.layer(() => ({
+      mode: "global",
+      priority: 10,
+      commands: [
+        {
+          id: "opencode.tokens.show",
+          title: "Token Ledger: Show usage report",
+          description: "Open the local token ledger. Does not call a model.",
+          group: "Token Ledger",
+          palette: true,
+          slash: { name: "tokens", aliases: ["tokenusage"] },
+          enabled: () => true,
+          run: async () => {
+            await showReport(context)
+          },
+        },
+      ],
+    }))
+
+    context.ui.slot({
+      append: "prompt.footer.status",
+      render: (input: { sessionID?: string; showDetails: boolean }) => (
+        <FooterStatus context={context} sessionID={input.sessionID} showDetails={input.showDetails} />
+      ),
+    })
+  },
+})
