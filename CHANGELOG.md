@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 — 2026-12-09
+
+- `/tokens` now opens as a full-screen session panel, using the full width and
+  height available instead of the 116-column dialog.
+- The three summary cards are taller, with more room around the totals and the
+  word `tokens` next to each number.
+- The CLI summary cards use the same `tokens` unit and have more breathing room.
+- The xlarge dialog remains as a fallback when there is no session to open the
+  panel in.
+
 ## 0.2.2 — 2026-12-09
 
 - Removed the `local · no model calls` note from the TUI and CLI headers. The

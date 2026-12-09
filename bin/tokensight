@@ -1091,7 +1091,9 @@ async function main() {
       const topFill = Math.max(0, cardWidth - title.length - 5)
       return [
         paint.dim("╭─ ") + color(paint.bold(title)) + paint.dim(` ${"─".repeat(topFill)}╮`),
-        paint.dim("│ ") + color(paint.bold(pad(value, inner))) + paint.dim(" │"),
+        paint.dim("│ ") + " ".repeat(inner) + paint.dim(" │"),
+        paint.dim("│ ") + color(paint.bold(pad(`${value} tokens`, inner))) + paint.dim(" │"),
+        paint.dim("│ ") + " ".repeat(inner) + paint.dim(" │"),
         paint.dim("│ ") + paint.dim(pad(note, inner)) + paint.dim(" │"),
         paint.dim("╰" + "─".repeat(cardWidth - 2) + "╯"),
       ]

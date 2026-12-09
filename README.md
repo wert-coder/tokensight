@@ -75,7 +75,8 @@ command. Run it again after `git pull` to update.
   ──────────────────────────────────────────────────────────────────────────────────────────
 
   TODAY                          LAST 7 DAYS                     ALL TIME
-  118M                           1.41B                           3.9B
+
+  118M tokens                    1.41B tokens                    3.9B tokens
   1.07k steps                    7 active days                   6 sessions
 
   TOKENS input 128M · output 8.7M · cache read 3.75B (96%) · reasoning 11M
@@ -138,8 +139,9 @@ reports. Free models are valued at their paid sibling's rates when one exists.
 | Close | `Esc` |
 | Scroll sessions | `↑` / `↓` |
 
-The report has three cards (today, last 7 days, all time), a current-session
-strip, activity and model breakdowns, and a table of every session.
+The report opens full screen and has three cards (today, last 7 days, all
+time), a current-session strip, activity and model breakdowns, and a table of
+every session. Outside a session it opens as the largest dialog instead.
 
 ### CLI
 

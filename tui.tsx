@@ -87,6 +87,8 @@ type Report = {
   steps: number
 }
 
+let panelReport: Report | null = null
+
 const zeroTokens = (): Tokens => ({ input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 })
 const zeroUsage = (): Usage => ({ tokens: zeroTokens(), cost: 0, count: 0 })
 const n = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
@@ -576,6 +578,7 @@ function Bar(props: { fraction: number; width: number; fill: any; empty: any }) 
 function StatCard(props: {
   label: string
   value: string
+  unit: string
   note: string
   accent: any
   raised: any
@@ -585,12 +588,14 @@ function StatCard(props: {
   return (
     <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
       <box height={1} backgroundColor={props.accent} />
-      <box flexDirection="column" paddingX={1} backgroundColor={props.raised}>
+      <box flexDirection="column" paddingX={2} paddingY={1} backgroundColor={props.raised}>
         <text fg={props.muted} wrapMode="none" truncate={true}>
           <b>{props.label}</b>
         </text>
+        <box height={1} />
         <text fg={props.accent} wrapMode="none" truncate={true}>
           <b>{props.value}</b>
+          <span fg={props.muted}>{` ${props.unit}`}</span>
         </text>
         <text fg={props.faint} wrapMode="none" truncate={true}>
           {props.note}
@@ -600,9 +605,25 @@ function StatCard(props: {
   )
 }
 
-function ReportView(props: { context: any; report: Report }) {
+function ReportView(props: { context: any; report: Report; panel?: any }) {
   const terminalWidth = props.context.renderer?.width ?? 160
   const terminalHeight = props.context.renderer?.height ?? 50
+  const panel = props.panel
+  if (panel) {
+    props.context.keymap.layer(() => ({
+      mode: "global",
+      priority: 11,
+      commands: [
+        {
+          id: "tokensight.panel.close",
+          title: "Close Tokensight report",
+          bind: "escape",
+          enabled: () => true,
+          run: () => panel.close(),
+        },
+      ],
+    }))
+  }
   const theme = props.context.theme
   const base = theme.text.base
   const muted = theme.text.muted
@@ -681,9 +702,10 @@ function ReportView(props: { context: any; report: Report }) {
         .join(" · ")
     : ""
 
-  // The xlarge dialog is about 80% of the terminal, capped at 120 columns.
-  // Removing its two-column side padding leaves this much usable width.
-  const contentWidth = Math.min(96, Math.max(44, Math.floor(terminalWidth * 0.8) - 4))
+  // A full-screen panel can use the whole terminal. The dialog is capped by
+  // OpenCode at 116 columns; 112 leaves room for its two-column side padding.
+  const availableWidth = panel?.width ?? Math.floor(terminalWidth * 0.8)
+  const contentWidth = Math.max(44, Math.min(panel ? 140 : 112, availableWidth - 4))
   const condensed = contentWidth < 88
   const tight = contentWidth < 72
   const compactCards = contentWidth < 76
@@ -696,7 +718,9 @@ function ReportView(props: { context: any; report: Report }) {
   const tableFixed =
     5 + 9 + (showFolderColumn ? 13 : 0) + (showUpdatedColumn ? 8 : 0) + (showCostColumn || showValueColumn ? 9 : 0)
   const titleWidth = Math.max(12, contentWidth - tableFixed)
-  const scrollHeight = Math.max(3, Math.min(12, terminalHeight - 36))
+  const scrollHeight = Math.max(3, Math.min(12, terminalHeight - 38))
+  const scrollProps = panel ? { flexGrow: 1, minHeight: 3 } : { height: scrollHeight }
+  const cardUnit = contentWidth < 64 ? "tok" : "tokens"
 
   const todayNote = `${compact(report.today.count)} steps`
   const weekNote = `${activeDays}${compactCards ? "d" : " active days"}`
@@ -740,189 +764,200 @@ function ReportView(props: { context: any; report: Report }) {
     )
   }
   return (
-    <box flexDirection="column" padding={1} paddingX={2} width="100%">
-      <box flexDirection="row" width="100%" justifyContent="space-between">
-        <text fg={accent}>
-          <b>◆ TOKENSIGHT</b>
-        </text>
-        <text fg={faint}>{`updated ${updated}`}</text>
-      </box>
-      <Rule color={rule} />
-
-      <box flexDirection="row" width="100%" gap={1} marginTop={1}>
-        <StatCard
-          label="TODAY"
-          value={compact(tokenTotal(report.today.tokens))}
-          note={todayNote}
-          accent={accent}
-          raised={raised}
-          muted={muted}
-          faint={faint}
-        />
-        <StatCard
-          label={tight ? "7 DAYS" : "LAST 7 DAYS"}
-          value={compact(weekTotal)}
-          note={weekNote}
-          accent={info}
-          raised={raised}
-          muted={muted}
-          faint={faint}
-        />
-        <StatCard
-          label="ALL TIME"
-          value={compact(totalTokens)}
-          note={allNote}
-          accent={good}
-          raised={raised}
-          muted={muted}
-          faint={faint}
-        />
-      </box>
-
-      {report.current && currentTokens > 0 ? (
-        <box flexDirection="column" border={["left"]} borderColor={accent} paddingLeft={2} marginTop={1}>
-          <box flexDirection="row" width="100%" justifyContent="space-between">
-            <text fg={base} wrapMode="none" truncate={true}>
-              <b>CURRENT</b>
-              <span fg={muted}>
-                {`  ${resize(report.currentTitle || report.current.title || report.current.id, Math.max(10, contentWidth - 34))}`}
-              </span>
-            </text>
-            <text fg={base}>
-              <b>{compact(currentTokens)}</b>
-              <span fg={faint}> tokens{currentValue > 0 ? ` · ≈ ${money(currentValue)}` : ""}</span>
-            </text>
-          </box>
-          <text fg={faint} wrapMode="none" truncate={true}>
-            {[currentFolder, currentModel, currentBits].filter(Boolean).join(" · ")}
+    <box flexDirection="column" width="100%" height={panel ? "100%" : undefined} alignItems="center">
+      <box
+        flexDirection="column"
+        width={panel ? contentWidth + 4 : "100%"}
+        height={panel ? "100%" : undefined}
+        padding={1}
+        paddingX={2}
+      >
+        <box flexDirection="row" width="100%" justifyContent="space-between">
+          <text fg={accent}>
+            <b>◆ TOKENSIGHT</b>
           </text>
+          <text fg={faint}>{`updated ${updated}`}</text>
         </box>
-      ) : null}
+        <Rule color={rule} />
 
-      <box flexDirection="column" width="100%" marginTop={1}>
-        {tokenLines.map((line, index) => (
-          <box key={index} flexDirection="row" width="100%">
-            <text fg={muted}>{index === 0 ? "TOKENS " : "       "}</text>
-            <text fg={base}>{line}</text>
+        <box flexDirection="row" width="100%" gap={1} marginTop={1}>
+          <StatCard
+            label="TODAY"
+            value={compact(tokenTotal(report.today.tokens))}
+            unit={cardUnit}
+            note={todayNote}
+            accent={accent}
+            raised={raised}
+            muted={muted}
+            faint={faint}
+          />
+          <StatCard
+            label={tight ? "7 DAYS" : "LAST 7 DAYS"}
+            value={compact(weekTotal)}
+            unit={cardUnit}
+            note={weekNote}
+            accent={info}
+            raised={raised}
+            muted={muted}
+            faint={faint}
+          />
+          <StatCard
+            label="ALL TIME"
+            value={compact(totalTokens)}
+            unit={cardUnit}
+            note={allNote}
+            accent={good}
+            raised={raised}
+            muted={muted}
+            faint={faint}
+          />
+        </box>
+
+        {report.current && currentTokens > 0 ? (
+          <box flexDirection="column" border={["left"]} borderColor={accent} paddingLeft={2} marginTop={1}>
+            <box flexDirection="row" width="100%" justifyContent="space-between">
+              <text fg={base} wrapMode="none" truncate={true}>
+                <b>CURRENT</b>
+                <span fg={muted}>
+                  {`  ${resize(report.currentTitle || report.current.title || report.current.id, Math.max(10, contentWidth - 34))}`}
+                </span>
+              </text>
+              <text fg={base}>
+                <b>{compact(currentTokens)}</b>
+                <span fg={faint}> tokens{currentValue > 0 ? ` · ≈ ${money(currentValue)}` : ""}</span>
+              </text>
+            </box>
+            <text fg={faint} wrapMode="none" truncate={true}>
+              {[currentFolder, currentModel, currentBits].filter(Boolean).join(" · ")}
+            </text>
           </box>
-        ))}
-      </box>
-      {showValue ? (
-        <box flexDirection="row" width="100%" marginTop={1}>
-          <text fg={muted}>VALUE </text>
-          <text fg={good}>
-            <b>{`≈ ${money(report.value)}`}</b>
+        ) : null}
+
+        <box flexDirection="column" width="100%" marginTop={1}>
+          {tokenLines.map((line, index) => (
+            <box key={index} flexDirection="row" width="100%">
+              <text fg={muted}>{index === 0 ? "TOKENS " : "       "}</text>
+              <text fg={base}>{line}</text>
+            </box>
+          ))}
+        </box>
+        {showValue ? (
+          <box flexDirection="row" width="100%" marginTop={1}>
+            <text fg={muted}>VALUE </text>
+            <text fg={good}>
+              <b>{`≈ ${money(report.value)}`}</b>
+            </text>
+            <text fg={faint}>
+              {contentWidth >= 88
+                ? ` at published list prices · ${money(report.totals.cost)} spent · ≈ ${money(valuePerBillion)}/B effective${
+                    pricedShare >= 0.995 ? "" : ` · ${share(report.pricedTokens, totalTokens)} priced`
+                  }`
+                : contentWidth >= 64
+                  ? ` at list prices · ${money(report.totals.cost)} spent`
+                  : ` list · ${money(report.totals.cost)} spent`}
+            </text>
+          </box>
+        ) : (
+          <box flexDirection="row" width="100%" marginTop={1}>
+            <text fg={muted}>SPENT </text>
+            <text fg={base}>{money(report.totals.cost)}</text>
+          </box>
+        )}
+
+        <Rule color={rule} />
+
+        <box flexDirection="row" width="100%" gap={2} marginTop={1}>
+          <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
+            <SectionTitle title="ACTIVITY" hint={activityHint} base={base} faint={faint} />
+            {dayRows.map((item) => (
+              <box key={item.key} flexDirection="row" width="100%">
+                <text fg={muted} wrapMode="none" truncate={true}>
+                  {resize(tight && dayLabel(item.key) === "Yesterday" ? "Yest." : dayLabel(item.key), tight ? 6 : 10)}
+                </text>
+                <Bar fraction={item.total / dayPeak} width={activityBarWidth} fill={info} empty={rule} />
+                <text fg={item.total > 0 ? base : faint}>
+                  {compact(item.total).padStart(tight ? 6 : 8)}
+                </text>
+                {showActivityShare ? (
+                  <text fg={faint}>{`  ${item.total > 0 ? share(item.total, shownDayTotal) : "—"}`}</text>
+                ) : null}
+              </box>
+            ))}
+          </box>
+
+          <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
+            <SectionTitle title="MODELS" hint={modelHint} base={base} faint={faint} />
+            {topModels.map((item) => (
+              <box key={item.label} flexDirection="row" width="100%">
+                <text
+                  fg={item.key === "_unattributed" || item.key === "_unknown" ? warn : base}
+                  wrapMode="none"
+                  truncate={true}
+                >
+                  {`${resize(item.label, modelNameWidth)} `}
+                </text>
+                <text fg={base}>{compact(item.total).padStart(modelTokensWidth)}</text>
+                {showValue ? (
+                  <text fg={item.valueUsd > 0 ? good : faint}>{` ${valueCompact(item.valueUsd).padStart(8)}`}</text>
+                ) : (
+                  <text fg={faint}>{`  ${share(item.total, totalTokens)}`}</text>
+                )}
+              </box>
+            ))}
+            {topModels.length === 0 ? <text fg={faint}>no model detail yet</text> : null}
+          </box>
+        </box>
+
+        <Rule color={rule} />
+
+        <box flexDirection="row" width="100%" justifyContent="space-between">
+          <text fg={base}>
+            <b>{`SESSIONS · ${allSessions.length}`}</b>
           </text>
+          <text fg={faint}>{tight ? "" : "sorted by tokens"}</text>
+        </box>
+        <box flexDirection="row" width="100%">
           <text fg={faint}>
-            {contentWidth >= 88
-              ? ` at published list prices · ${money(report.totals.cost)} spent · ≈ ${money(valuePerBillion)}/B effective${
-                  pricedShare >= 0.995 ? "" : ` · ${share(report.pricedTokens, totalTokens)} priced`
-                }`
-              : contentWidth >= 64
-                ? ` at list prices · ${money(report.totals.cost)} spent`
-                : ` list · ${money(report.totals.cost)} spent`}
+            {`${resize("#", 5)}${resize("SESSION", titleWidth)}` +
+              (showFolderColumn ? ` ${resize("FOLDER", 12)}` : "") +
+              ` ${"TOKENS".padStart(8)}` +
+              (showUpdatedColumn ? ` ${"UPDATED".padStart(7)}` : "") +
+              (showCostColumn ? ` ${"COST".padStart(8)}` : "") +
+              (showValueColumn ? ` ${"≈VALUE".padStart(8)}` : "")}
           </text>
         </box>
-      ) : (
-        <box flexDirection="row" width="100%" marginTop={1}>
-          <text fg={muted}>SPENT </text>
-          <text fg={base}>{money(report.totals.cost)}</text>
-        </box>
-      )}
-
-      <Rule color={rule} />
-
-      <box flexDirection="row" width="100%" gap={2} marginTop={1}>
-        <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
-          <SectionTitle title="ACTIVITY" hint={activityHint} base={base} faint={faint} />
-          {dayRows.map((item) => (
-            <box key={item.key} flexDirection="row" width="100%">
-              <text fg={muted} wrapMode="none" truncate={true}>
-                {resize(tight && dayLabel(item.key) === "Yesterday" ? "Yest." : dayLabel(item.key), tight ? 6 : 10)}
+        <scrollbox {...scrollProps} focused={true} flexDirection="column">
+          {allSessions.map((item, index) => (
+            <box key={item.row.id} flexDirection="row" width="100%">
+              <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
+              <text fg={item.row.deleted ? faint : base} wrapMode="none" truncate={true}>
+                {resize(
+                  item.row.deleted ? `removed · ${item.row.title || item.row.id}` : item.row.title || item.row.id,
+                  titleWidth,
+                )}
               </text>
-              <Bar fraction={item.total / dayPeak} width={activityBarWidth} fill={info} empty={rule} />
-              <text fg={item.total > 0 ? base : faint}>
-                {compact(item.total).padStart(tight ? 6 : 8)}
-              </text>
-              {showActivityShare ? (
-                <text fg={faint}>{`  ${item.total > 0 ? share(item.total, shownDayTotal) : "—"}`}</text>
+              {showFolderColumn ? (
+                <text fg={muted} wrapMode="none" truncate={true}>
+                  {" " + resize(folderName(item.row.directory), 12)}
+                </text>
+              ) : null}
+              <text fg={index < 3 ? good : base}>{" " + compact(item.total).padStart(8)}</text>
+              {showUpdatedColumn ? <text fg={faint}>{" " + ago(item.row.updated).padStart(7)}</text> : null}
+              {showCostColumn ? <text fg={muted}>{" " + money(item.row.cost).padStart(8)}</text> : null}
+              {showValueColumn ? (
+                <text fg={item.row.value && item.row.value > 0 ? good : faint}>
+                  {" " + valueCompact(item.row.value ?? 0).padStart(8)}
+                </text>
               ) : null}
             </box>
           ))}
+        </scrollbox>
+
+        <Rule color={rule} />
+        <box flexDirection="row" width="100%" justifyContent="space-between">
+          <text fg={faint}>{tight ? "Esc · ↑/↓ scroll" : "Esc closes · ↑/↓ scroll"}</text>
+          <text fg={faint}>{tight ? "" : "list prices from models.dev"}</text>
         </box>
-
-        <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
-          <SectionTitle title="MODELS" hint={modelHint} base={base} faint={faint} />
-          {topModels.map((item) => (
-            <box key={item.label} flexDirection="row" width="100%">
-              <text
-                fg={item.key === "_unattributed" || item.key === "_unknown" ? warn : base}
-                wrapMode="none"
-                truncate={true}
-              >
-                {`${resize(item.label, modelNameWidth)} `}
-              </text>
-              <text fg={base}>{compact(item.total).padStart(modelTokensWidth)}</text>
-              {showValue ? (
-                <text fg={item.valueUsd > 0 ? good : faint}>{` ${valueCompact(item.valueUsd).padStart(8)}`}</text>
-              ) : (
-                <text fg={faint}>{`  ${share(item.total, totalTokens)}`}</text>
-              )}
-            </box>
-          ))}
-          {topModels.length === 0 ? <text fg={faint}>no model detail yet</text> : null}
-        </box>
-      </box>
-
-      <Rule color={rule} />
-
-      <box flexDirection="row" width="100%" justifyContent="space-between">
-        <text fg={base}>
-          <b>{`SESSIONS · ${allSessions.length}`}</b>
-        </text>
-        <text fg={faint}>{tight ? "" : "sorted by tokens"}</text>
-      </box>
-      <box flexDirection="row" width="100%">
-        <text fg={faint}>
-          {`${resize("#", 5)}${resize("SESSION", titleWidth)}` +
-            (showFolderColumn ? ` ${resize("FOLDER", 12)}` : "") +
-            ` ${"TOKENS".padStart(8)}` +
-            (showUpdatedColumn ? ` ${"UPDATED".padStart(7)}` : "") +
-            (showCostColumn ? ` ${"COST".padStart(8)}` : "") +
-            (showValueColumn ? ` ${"≈VALUE".padStart(8)}` : "")}
-        </text>
-      </box>
-      <scrollbox height={scrollHeight} focused={true} flexDirection="column">
-        {allSessions.map((item, index) => (
-          <box key={item.row.id} flexDirection="row" width="100%">
-            <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
-            <text fg={item.row.deleted ? faint : base} wrapMode="none" truncate={true}>
-              {resize(
-                item.row.deleted ? `removed · ${item.row.title || item.row.id}` : item.row.title || item.row.id,
-                titleWidth,
-              )}
-            </text>
-            {showFolderColumn ? (
-              <text fg={muted} wrapMode="none" truncate={true}>
-                {" " + resize(folderName(item.row.directory), 12)}
-              </text>
-            ) : null}
-            <text fg={index < 3 ? good : base}>{" " + compact(item.total).padStart(8)}</text>
-            {showUpdatedColumn ? <text fg={faint}>{" " + ago(item.row.updated).padStart(7)}</text> : null}
-            {showCostColumn ? <text fg={muted}>{" " + money(item.row.cost).padStart(8)}</text> : null}
-            {showValueColumn ? (
-              <text fg={item.row.value && item.row.value > 0 ? good : faint}>
-                {" " + valueCompact(item.row.value ?? 0).padStart(8)}
-              </text>
-            ) : null}
-          </box>
-        ))}
-      </scrollbox>
-
-      <Rule color={rule} />
-      <box flexDirection="row" width="100%" justifyContent="space-between">
-        <text fg={faint}>{tight ? "Esc · ↑/↓ scroll" : "Esc closes · ↑/↓ scroll"}</text>
-        <text fg={faint}>{tight ? "" : "list prices from models.dev"}</text>
       </box>
     </box>
   )
@@ -931,6 +966,14 @@ function ReportView(props: { context: any; report: Report }) {
 async function showReport(context: any) {
   try {
     const report = await collect(context)
+    panelReport = report
+    let opened = false
+    if (typeof context.ui.panel?.open === "function") {
+      try {
+        opened = context.ui.panel.open("tokensight.report", { presentation: "fullscreen" })
+      } catch {}
+    }
+    if (opened) return
     context.ui.dialog.show(() => <ReportView context={context} report={report} />)
     context.ui.dialog.set({ size: "xlarge", centered: true })
   } catch (error) {
@@ -975,6 +1018,14 @@ export default Plugin.define({
         },
       ],
     }))
+
+    context.ui.slot({
+      append: "session.panel",
+      render: (panel: any) => {
+        if (panel.name !== "tokensight.report" || !panelReport) return null
+        return <ReportView context={context} report={panelReport} panel={panel} />
+      },
+    })
 
     context.ui.slot({
       append: "prompt.footer.status",
