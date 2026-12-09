@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 — 2026-12-09
+
+- Removed the `local · no model calls` note from the TUI and CLI headers. The
+  reports are local by design, so the line was redundant.
+
 ## 0.2.1 — 2026-12-09
 
 - Decluttered the TUI header and summary: one title line, usage cards without

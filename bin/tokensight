@@ -1061,8 +1061,8 @@ async function main() {
   const wideHeader = IW >= 80
   out.push(
     spread(
-      paint.cyan(paint.bold("◆ TOKENSIGHT")) + (wideHeader ? paint.dim("  local · no model calls") : ""),
-      wideHeader ? "◆ TOKENSIGHT  local · no model calls" : "◆ TOKENSIGHT",
+      paint.cyan(paint.bold("◆ TOKENSIGHT")),
+      "◆ TOKENSIGHT",
       paint.dim(`ledger ${updated}`),
       `ledger ${updated}`,
     ),

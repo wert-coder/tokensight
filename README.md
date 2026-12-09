@@ -71,7 +71,7 @@ command. Run it again after `git pull` to update.
 ## Preview
 
 ```text
-  ◆ TOKENSIGHT  local · no model calls                                        updated 5:22 PM
+  ◆ TOKENSIGHT                                                               updated 5:22 PM
   ──────────────────────────────────────────────────────────────────────────────────────────
 
   TODAY                          LAST 7 DAYS                     ALL TIME

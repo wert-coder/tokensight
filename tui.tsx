@@ -742,12 +742,9 @@ function ReportView(props: { context: any; report: Report }) {
   return (
     <box flexDirection="column" padding={1} paddingX={2} width="100%">
       <box flexDirection="row" width="100%" justifyContent="space-between">
-        <box flexDirection="row">
-          <text fg={accent}>
-            <b>◆ TOKENSIGHT</b>
-          </text>
-          <text fg={faint}>{tight ? "  local" : "  local · no model calls"}</text>
-        </box>
+        <text fg={accent}>
+          <b>◆ TOKENSIGHT</b>
+        </text>
         <text fg={faint}>{`updated ${updated}`}</text>
       </box>
       <Rule color={rule} />
