@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 — 2026-12-09
+
+- Fixed the full-screen report clipping on short terminals: at 80×24 the header
+  and summary cards now render in full, and the whole report scrolls as one page
+  with the arrow keys, Page Up/Down, Home, and End.
+- Removed the fixed-height layout that squeezed the cards until only their
+  accent bars showed.
+- The full-screen panel takes focus when it opens, so typing and scrolling no
+  longer land in the prompt behind it.
+- The dialog fallback is height-limited and scrollable too, and narrow widths
+  split long token lines instead of wrapping them.
+- Added a visible `↑/↓ scroll` hint to the report header.
+
 ## 0.3.0 — 2026-12-09
 
 - `/tokens` now opens as a full-screen session panel, using the full width and

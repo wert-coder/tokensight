@@ -137,11 +137,12 @@ reports. Free models are valued at their paid sibling's rates when one exists.
 | Open the report | `/tokens` or `/tokenusage` |
 | Open from the palette | **Tokensight: Show usage report** |
 | Close | `Esc` |
-| Scroll sessions | `↑` / `↓` |
+| Scroll the report | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` |
 
 The report opens full screen and has three cards (today, last 7 days, all
 time), a current-session strip, activity and model breakdowns, and a table of
-every session. Outside a session it opens as the largest dialog instead.
+every session. It scrolls as one page, so the cards stay readable even on an
+80×24 terminal. Outside a session it opens as the largest dialog instead.
 
 ### CLI
 

@@ -586,7 +586,7 @@ function StatCard(props: {
   faint: any
 }) {
   return (
-    <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
+    <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0} flexShrink={0}>
       <box height={1} backgroundColor={props.accent} />
       <box flexDirection="column" paddingX={2} paddingY={1} backgroundColor={props.raised}>
         <text fg={props.muted} wrapMode="none" truncate={true}>
@@ -609,7 +609,10 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
   const terminalWidth = props.context.renderer?.width ?? 160
   const terminalHeight = props.context.renderer?.height ?? 50
   const panel = props.panel
+  let panelScroll: any
   if (panel) {
+    panel.focus?.()
+    const page = Math.max(1, Math.floor(terminalHeight / 5))
     props.context.keymap.layer(() => ({
       mode: "global",
       priority: 11,
@@ -620,6 +623,48 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           bind: "escape",
           enabled: () => true,
           run: () => panel.close(),
+        },
+        {
+          id: "tokensight.panel.down",
+          title: "Scroll Tokensight report down",
+          bind: "down",
+          enabled: () => true,
+          run: () => panelScroll?.scrollBy(page),
+        },
+        {
+          id: "tokensight.panel.up",
+          title: "Scroll Tokensight report up",
+          bind: "up",
+          enabled: () => true,
+          run: () => panelScroll?.scrollBy(-page),
+        },
+        {
+          id: "tokensight.panel.page.down",
+          title: "Page Tokensight report down",
+          bind: "pagedown",
+          enabled: () => true,
+          run: () => panelScroll?.scrollBy(1, "viewport"),
+        },
+        {
+          id: "tokensight.panel.page.up",
+          title: "Page Tokensight report up",
+          bind: "pageup",
+          enabled: () => true,
+          run: () => panelScroll?.scrollBy(-1, "viewport"),
+        },
+        {
+          id: "tokensight.panel.first",
+          title: "Go to the start of the Tokensight report",
+          bind: "home",
+          enabled: () => true,
+          run: () => panelScroll?.scrollTo(0),
+        },
+        {
+          id: "tokensight.panel.last",
+          title: "Go to the end of the Tokensight report",
+          bind: "end",
+          enabled: () => true,
+          run: () => panelScroll?.scrollTo(Infinity),
         },
       ],
     }))
@@ -704,7 +749,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
 
   // A full-screen panel can use the whole terminal. The dialog is capped by
   // OpenCode at 116 columns; 112 leaves room for its two-column side padding.
-  const availableWidth = panel?.width ?? Math.floor(terminalWidth * 0.8)
+  const availableWidth = panel ? terminalWidth : Math.floor(terminalWidth * 0.8)
   const contentWidth = Math.max(44, Math.min(panel ? 140 : 112, availableWidth - 4))
   const condensed = contentWidth < 88
   const tight = contentWidth < 72
@@ -718,9 +763,32 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
   const tableFixed =
     5 + 9 + (showFolderColumn ? 13 : 0) + (showUpdatedColumn ? 8 : 0) + (showCostColumn || showValueColumn ? 9 : 0)
   const titleWidth = Math.max(12, contentWidth - tableFixed)
-  const scrollHeight = Math.max(3, Math.min(12, terminalHeight - 38))
-  const scrollProps = panel ? { flexGrow: 1, minHeight: 3 } : { height: scrollHeight }
+  const dialogHeight = Math.max(10, terminalHeight - 4)
   const cardUnit = contentWidth < 64 ? "tok" : "tokens"
+  const sessionRows = allSessions.map((item, index) => (
+    <box key={item.row.id} flexDirection="row" width="100%">
+      <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
+      <text fg={item.row.deleted ? faint : base} wrapMode="none" truncate={true}>
+        {resize(
+          item.row.deleted ? `removed · ${item.row.title || item.row.id}` : item.row.title || item.row.id,
+          titleWidth,
+        )}
+      </text>
+      {showFolderColumn ? (
+        <text fg={muted} wrapMode="none" truncate={true}>
+          {" " + resize(folderName(item.row.directory), 12)}
+        </text>
+      ) : null}
+      <text fg={index < 3 ? good : base}>{" " + compact(item.total).padStart(8)}</text>
+      {showUpdatedColumn ? <text fg={faint}>{" " + ago(item.row.updated).padStart(7)}</text> : null}
+      {showCostColumn ? <text fg={muted}>{" " + money(item.row.cost).padStart(8)}</text> : null}
+      {showValueColumn ? (
+        <text fg={item.row.value && item.row.value > 0 ? good : faint}>
+          {" " + valueCompact(item.row.value ?? 0).padStart(8)}
+        </text>
+      ) : null}
+    </box>
+  ))
 
   const todayNote = `${compact(report.today.count)} steps`
   const weekNote = `${activeDays}${compactCards ? "d" : " active days"}`
@@ -740,16 +808,17 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
         `reasoning ${compact(report.totals.tokens.reasoning)}`,
       ]
   if (report.totals.tokens.cacheWrite > 0) tokenParts.push(`write ${compact(report.totals.tokens.cacheWrite)}`)
+  const tokenText = tokenParts.join(" · ")
   const tokenLines =
-    contentWidth < 56
+    tokenText.length + 7 > contentWidth
       ? [tokenParts.slice(0, 2).join(" · "), tokenParts.slice(2).join(" · ")]
-      : [tokenParts.join(" · ")]
+      : [tokenText]
   const activityBarWidth = condensed ? 12 : 20
   const columnWidth = Math.floor((contentWidth - 2) / 2)
   const modelTokensWidth = tight ? 6 : 7
   const modelValueWidth = showValue ? 9 : 8
   const modelNameWidth = Math.max(10, columnWidth - modelTokensWidth - modelValueWidth - 2)
-  const showActivityShare = columnWidth >= 26
+  const showActivityShare = columnWidth >= 30
   const activityHint = dayHint ? (tight ? "latest" : dayHint) : ""
   const modelHint = modelCount > topModels.length ? `top ${topModels.length} of ${modelCount}` : ""
   if (report.sessionCount === 0) {
@@ -763,20 +832,20 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
       </box>
     )
   }
-  return (
-    <box flexDirection="column" width="100%" height={panel ? "100%" : undefined} alignItems="center">
+  const content = (
+    <box flexDirection="column" width="100%" alignItems="center" flexShrink={0}>
       <box
         flexDirection="column"
-        width={panel ? contentWidth + 4 : "100%"}
-        height={panel ? "100%" : undefined}
+        width={contentWidth + 4}
         padding={1}
         paddingX={2}
+        flexShrink={0}
       >
         <box flexDirection="row" width="100%" justifyContent="space-between">
           <text fg={accent}>
             <b>◆ TOKENSIGHT</b>
           </text>
-          <text fg={faint}>{`updated ${updated}`}</text>
+          <text fg={faint}>{`updated ${updated} · ↑/↓ scroll`}</text>
         </box>
         <Rule color={rule} />
 
@@ -819,7 +888,9 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
               <text fg={base} wrapMode="none" truncate={true}>
                 <b>CURRENT</b>
                 <span fg={muted}>
-                  {`  ${resize(report.currentTitle || report.current.title || report.current.id, Math.max(10, contentWidth - 34))}`}
+                  {contentWidth >= 64
+                    ? `  ${resize(report.currentTitle || report.current.title || report.current.id, Math.max(10, contentWidth - 34))}`
+                    : ""}
                 </span>
               </text>
               <text fg={base}>
@@ -917,7 +988,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           <text fg={faint}>{tight ? "" : "sorted by tokens"}</text>
         </box>
         <box flexDirection="row" width="100%">
-          <text fg={faint}>
+          <text fg={faint} wrapMode="none" truncate={true}>
             {`${resize("#", 5)}${resize("SESSION", titleWidth)}` +
               (showFolderColumn ? ` ${resize("FOLDER", 12)}` : "") +
               ` ${"TOKENS".padStart(8)}` +
@@ -926,32 +997,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
               (showValueColumn ? ` ${"≈VALUE".padStart(8)}` : "")}
           </text>
         </box>
-        <scrollbox {...scrollProps} focused={true} flexDirection="column">
-          {allSessions.map((item, index) => (
-            <box key={item.row.id} flexDirection="row" width="100%">
-              <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
-              <text fg={item.row.deleted ? faint : base} wrapMode="none" truncate={true}>
-                {resize(
-                  item.row.deleted ? `removed · ${item.row.title || item.row.id}` : item.row.title || item.row.id,
-                  titleWidth,
-                )}
-              </text>
-              {showFolderColumn ? (
-                <text fg={muted} wrapMode="none" truncate={true}>
-                  {" " + resize(folderName(item.row.directory), 12)}
-                </text>
-              ) : null}
-              <text fg={index < 3 ? good : base}>{" " + compact(item.total).padStart(8)}</text>
-              {showUpdatedColumn ? <text fg={faint}>{" " + ago(item.row.updated).padStart(7)}</text> : null}
-              {showCostColumn ? <text fg={muted}>{" " + money(item.row.cost).padStart(8)}</text> : null}
-              {showValueColumn ? (
-                <text fg={item.row.value && item.row.value > 0 ? good : faint}>
-                  {" " + valueCompact(item.row.value ?? 0).padStart(8)}
-                </text>
-              ) : null}
-            </box>
-          ))}
-        </scrollbox>
+        {sessionRows}
 
         <Rule color={rule} />
         <box flexDirection="row" width="100%" justifyContent="space-between">
@@ -960,6 +1006,25 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
         </box>
       </box>
     </box>
+  )
+
+  if (panel) {
+    return (
+      <scrollbox
+        ref={(node: any) => (panelScroll = node)}
+        flexGrow={1}
+        minHeight={0}
+        focused={true}
+        flexDirection="column"
+      >
+        {content}
+      </scrollbox>
+    )
+  }
+  return (
+    <scrollbox height={dialogHeight} focused={true} flexDirection="column" width="100%">
+      {content}
+    </scrollbox>
   )
 }
 
