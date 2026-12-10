@@ -427,6 +427,11 @@ function addStep(
   row.stepTotal = tokenAdd(row.stepTotal, tokens)
   row.stepCost += cost
   addRecent(row, recent, { at: ts, tokens, cost, bucket })
+  // Count the step on its own day right away. Its tokens may be attributed by
+  // the next cumulative snapshot, but the step itself has already happened.
+  addUsage(ledger.days, dayKey(ts), zeroTokens(), 0, 1)
+  addUsage(ledger.models, bucket, zeroTokens(), 0, 1)
+  addUsage(row.models, bucket, zeroTokens(), 0, 1)
 
   const high = tokenMax(row.snapshot, tokenAdd(row.stepTotal, row.auxTotal))
   const highCost = Math.max(row.snapshotCost, row.stepCost + row.auxCost)

@@ -26,7 +26,9 @@
   overwrite a newer writer. The heartbeat no longer recreates a lock that
   another process took over.
 - Usage events are marked as handled only after their updates succeed, so a
-  transient session API failure no longer silently drops a step.
+  transient session API failure no longer silently drops a step. Live steps
+  are also counted on their own day immediately, so the Today card no longer
+  reads `0 steps` between syncs.
 - CSV exports neutralize spreadsheet formulas, and terminal output strips
   control characters from titles and paths.
 - Fixed JSON `--since` filtering, populated the JSON `count`, rejected invalid
