@@ -570,7 +570,7 @@ const CLAUDE = {
 
 const BIG_GLYPHS: Record<string, string[]> = {
   "0": ["██████", "██  ██", "██  ██", "██  ██", "██████"],
-  "1": ["  ██  ", "  ██  ", "  ██  ", "  ██  ", "██████"],
+  "1": ["  ██  ", " ███  ", "  ██  ", "  ██  ", "██████"],
   "2": ["██████", "    ██", "██████", "██    ", "██████"],
   "3": ["██████", "    ██", "██████", "    ██", "██████"],
   "4": ["██  ██", "██  ██", "██████", "    ██", "    ██"],
@@ -579,7 +579,7 @@ const BIG_GLYPHS: Record<string, string[]> = {
   "7": ["██████", "    ██", "   ██ ", "  ██  ", "  ██  "],
   "8": ["██████", "██  ██", "██████", "██  ██", "██████"],
   "9": ["██████", "██  ██", "██████", "    ██", "██████"],
-  ".": ["      ", "      ", "      ", "      ", "  ██  "],
+  ".": ["  ", "  ", "  ", "  ", "██"],
   B: ["█████ ", "██  ██", "█████ ", "██  ██", "█████ "],
   M: ["██   ██", "███████", "██ █ ██", "██   ██", "██   ██"],
   K: ["██  ██", "██ ██ ", "████  ", "██ ██ ", "██  ██"],
@@ -587,38 +587,17 @@ const BIG_GLYPHS: Record<string, string[]> = {
   " ": ["      ", "      ", "      ", "      ", "      "],
 }
 
-const CARD_GLYPHS: Record<string, string[]> = {
-  "0": ["███", "█ █", "█ █", "███"],
-  "1": [" █ ", " █ ", " █ ", "███"],
-  "2": ["███", "  █", "█  ", "███"],
-  "3": ["███", "  █", "  █", "███"],
-  "4": ["█ █", "█ █", "███", "  █"],
-  "5": ["███", "█  ", "  █", "███"],
-  "6": ["███", "█  ", "█ █", "███"],
-  "7": ["███", "  █", "  █", "  █"],
-  "8": ["███", "█ █", "█ █", "███"],
-  "9": ["███", "█ █", "  █", "███"],
-  ".": [" ", " ", " ", "█"],
-  B: ["██ ", "█ █", "██ ", "██ "],
-  M: ["█ █", "███", "█ █", "█ █"],
-  K: ["█ █", "██ ", "█ █", "█ █"],
-  T: ["███", " █ ", " █ ", " █ "],
-  " ": ["   ", "   ", "   ", "   "],
-}
-
-function BigNumber(props: { value: string; color: any; accent?: any; card?: boolean }) {
-  const glyphs = props.card ? CARD_GLYPHS : BIG_GLYPHS
-  const height = props.card ? 4 : 5
+function BigNumber(props: { value: string; color: any }) {
   const chars = [...props.value.toUpperCase()]
-  const gap = props.card ? " " : "  "
+  const gap = "  "
   // One text node per row: separate text children get measured without their
   // trailing blanks, which shifts every following glyph on that row.
   return (
     <box flexDirection="column" flexShrink={0}>
-      {Array.from({ length: height }, (_, row) => (
+      {Array.from({ length: 5 }, (_, row) => (
         <text key={row} fg={props.color}>
           {chars
-            .map((char) => (glyphs[char] ?? glyphs[" "])[row])
+            .map((char) => (BIG_GLYPHS[char] ?? BIG_GLYPHS[" "])[row])
             .join(gap)}
         </text>
       ))}
@@ -670,9 +649,12 @@ function StatCard(props: {
         <text fg={props.muted} wrapMode="none" truncate={true}>
           <b>{props.label}</b>
         </text>
-        <BigNumber value={props.value} color={props.base} accent={props.accent} card={true} />
+        <text fg={props.base} wrapMode="none" truncate={true}>
+          <b>{props.value}</b>
+          <span fg={props.muted}>{` ${props.unit}`}</span>
+        </text>
         <text fg={props.faint} wrapMode="none" truncate={true}>
-          {`${props.unit} · ${props.note}`}
+          {props.note}
         </text>
       </box>
     </box>
@@ -827,7 +809,6 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
   const contentWidth = Math.max(44, Math.min(panel ? 140 : 112, availableWidth - 4))
   const condensed = contentWidth < 88
   const tight = contentWidth < 72
-  const compactCards = contentWidth < 76
   const showCostColumn = showCost
   const folderCount = new Set(
     allSessions.filter((item) => !item.row.deleted).map((item) => folderName(item.row.directory)),
@@ -838,7 +819,6 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
     5 + 9 + (showFolderColumn ? 13 : 0) + (showUpdatedColumn ? 8 : 0) + (showCostColumn || showValueColumn ? 9 : 0)
   const titleWidth = Math.max(12, contentWidth - tableFixed)
   const dialogHeight = Math.max(10, terminalHeight - 4)
-  const cardUnit = contentWidth < 64 ? "tok" : "tokens"
   const sessionRows = allSessions.map((item, index) => (
     <box key={item.row.id} flexDirection="row" width="100%">
       <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
@@ -865,7 +845,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
   ))
 
   const todayNote = `${compact(report.today.count)} steps`
-  const weekNote = `${activeDays}${compactCards ? "d" : " active days"}`
+  const weekNote = `${activeDays} active days`
   const cacheShare = share(report.totals.tokens.cacheRead, totalTokens)
   const tokenParts = condensed
     ? [
@@ -940,7 +920,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
               {showValue ? `≈ ${money(report.value)} list value` : `${money(report.totals.cost)} spent`}
             </text>
           </box>
-          <BigNumber value={compact(totalTokens)} color={CLAUDE.heroText} accent={CLAUDE.heroAccent} />
+          <BigNumber value={compact(totalTokens)} color={CLAUDE.heroText} />
           <text fg={CLAUDE.heroMuted} wrapMode="none" truncate={true}>
             {`${report.sessionCount} sessions · ${compact(report.steps)} steps · ${folderCount} ${
               folderCount === 1 ? "folder" : "folders"
@@ -952,7 +932,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           <StatCard
             label="TODAY"
             value={compact(tokenTotal(report.today.tokens))}
-            unit={cardUnit}
+            unit="tokens"
             note={todayNote}
             accent={accent}
             raised={raised}
@@ -961,9 +941,9 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
             faint={faint}
           />
           <StatCard
-            label={tight ? "7 DAYS" : "LAST 7 DAYS"}
+            label="LAST 7 DAYS"
             value={compact(weekTotal)}
-            unit={cardUnit}
+            unit="tokens"
             note={weekNote}
             accent={info}
             raised={raised}

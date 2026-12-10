@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 — 2026-12-10
+
+- Replaced the cramped four-row block digits in the Today and Last 7 Days cards
+  with a single bold value line, so the cards stay legible at 80×24.
+- Kept the all-time hero and tightened its block digits: the 1 has a top flag,
+  the decimal point is narrower, and the number no longer has wide gaps.
+- Spelled out `Last 7 Days` and `tokens` in the cards at narrow widths.
+- Refreshed the README screenshot.
+
 ## 0.4.0 — 2026-12-10
 
 - Redesigned the report around a warm, Claude-inspired palette: paper
