@@ -549,6 +549,83 @@ function Rule(props: { color: any }) {
   return <box width="100%" height={1} border={["bottom"]} borderColor={props.color} />
 }
 
+const CLAUDE = {
+  paper: "#F0EEE6",
+  card: "#FAF9F5",
+  ink: "#1F1E1D",
+  body: "#3D3A35",
+  muted: "#7C7669",
+  faint: "#A8A093",
+  line: "#D9D3C5",
+  accent: "#D97757",
+  accentSoft: "#E9B7A5",
+  olive: "#78855F",
+  slate: "#607D86",
+  warn: "#B3543B",
+  hero: "#1F1E1D",
+  heroText: "#F5F1E8",
+  heroMuted: "#B8AFA0",
+  heroAccent: "#E58A6B",
+}
+
+const BIG_GLYPHS: Record<string, string[]> = {
+  "0": ["██████", "██  ██", "██  ██", "██  ██", "██████"],
+  "1": ["  ██  ", "  ██  ", "  ██  ", "  ██  ", "██████"],
+  "2": ["██████", "    ██", "██████", "██    ", "██████"],
+  "3": ["██████", "    ██", "██████", "    ██", "██████"],
+  "4": ["██  ██", "██  ██", "██████", "    ██", "    ██"],
+  "5": ["██████", "██    ", "██████", "    ██", "██████"],
+  "6": ["██████", "██    ", "██████", "██  ██", "██████"],
+  "7": ["██████", "    ██", "   ██ ", "  ██  ", "  ██  "],
+  "8": ["██████", "██  ██", "██████", "██  ██", "██████"],
+  "9": ["██████", "██  ██", "██████", "    ██", "██████"],
+  ".": ["      ", "      ", "      ", "      ", "  ██  "],
+  B: ["█████ ", "██  ██", "█████ ", "██  ██", "█████ "],
+  M: ["██   ██", "███████", "██ █ ██", "██   ██", "██   ██"],
+  K: ["██  ██", "██ ██ ", "████  ", "██ ██ ", "██  ██"],
+  T: ["██████", "  ██  ", "  ██  ", "  ██  ", "  ██  "],
+  " ": ["      ", "      ", "      ", "      ", "      "],
+}
+
+const CARD_GLYPHS: Record<string, string[]> = {
+  "0": ["███", "█ █", "█ █", "███"],
+  "1": [" █ ", " █ ", " █ ", "███"],
+  "2": ["███", "  █", "█  ", "███"],
+  "3": ["███", "  █", "  █", "███"],
+  "4": ["█ █", "█ █", "███", "  █"],
+  "5": ["███", "█  ", "  █", "███"],
+  "6": ["███", "█  ", "█ █", "███"],
+  "7": ["███", "  █", "  █", "  █"],
+  "8": ["███", "█ █", "█ █", "███"],
+  "9": ["███", "█ █", "  █", "███"],
+  ".": [" ", " ", " ", "█"],
+  B: ["██ ", "█ █", "██ ", "██ "],
+  M: ["█ █", "███", "█ █", "█ █"],
+  K: ["█ █", "██ ", "█ █", "█ █"],
+  T: ["███", " █ ", " █ ", " █ "],
+  " ": ["   ", "   ", "   ", "   "],
+}
+
+function BigNumber(props: { value: string; color: any; accent?: any; card?: boolean }) {
+  const glyphs = props.card ? CARD_GLYPHS : BIG_GLYPHS
+  const height = props.card ? 4 : 5
+  const chars = [...props.value.toUpperCase()]
+  const gap = props.card ? " " : "  "
+  // One text node per row: separate text children get measured without their
+  // trailing blanks, which shifts every following glyph on that row.
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      {Array.from({ length: height }, (_, row) => (
+        <text key={row} fg={props.color}>
+          {chars
+            .map((char) => (glyphs[char] ?? glyphs[" "])[row])
+            .join(gap)}
+        </text>
+      ))}
+    </box>
+  )
+}
+
 function SectionTitle(props: { title: string; hint?: string; base: any; faint: any }) {
   return (
     <box flexDirection="row" width="100%">
@@ -582,6 +659,7 @@ function StatCard(props: {
   note: string
   accent: any
   raised: any
+  base: any
   muted: any
   faint: any
 }) {
@@ -592,13 +670,9 @@ function StatCard(props: {
         <text fg={props.muted} wrapMode="none" truncate={true}>
           <b>{props.label}</b>
         </text>
-        <box height={1} />
-        <text fg={props.accent} wrapMode="none" truncate={true}>
-          <b>{props.value}</b>
-          <span fg={props.muted}>{` ${props.unit}`}</span>
-        </text>
+        <BigNumber value={props.value} color={props.base} accent={props.accent} card={true} />
         <text fg={props.faint} wrapMode="none" truncate={true}>
-          {props.note}
+          {`${props.unit} · ${props.note}`}
         </text>
       </box>
     </box>
@@ -669,16 +743,16 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
       ],
     }))
   }
-  const theme = props.context.theme
-  const base = theme.text.base
-  const muted = theme.text.muted
-  const faint = theme.text.faint
-  const accent = theme.text.action?.primary?.base ?? base
-  const info = theme.text.feedback?.info?.base ?? accent
-  const good = theme.text.feedback?.success?.base ?? accent
-  const warn = theme.text.feedback?.warning?.base ?? muted
-  const rule = theme.border.base
-  const raised = theme.background?.raised?.high ?? theme.background?.raised?.base ?? theme.background?.base
+  const base = CLAUDE.ink
+  const muted = CLAUDE.muted
+  const faint = CLAUDE.faint
+  const accent = CLAUDE.accent
+  const info = CLAUDE.olive
+  const good = CLAUDE.olive
+  const warn = CLAUDE.warn
+  const rule = CLAUDE.line
+  const raised = CLAUDE.card
+  const paper = CLAUDE.paper
 
   const report = props.report
   const updated = report.updatedAt
@@ -792,7 +866,6 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
 
   const todayNote = `${compact(report.today.count)} steps`
   const weekNote = `${activeDays}${compactCards ? "d" : " active days"}`
-  const allNote = `${report.sessionCount}${compactCards ? " sess" : " sessions"}`
   const cacheShare = share(report.totals.tokens.cacheRead, totalTokens)
   const tokenParts = condensed
     ? [
@@ -823,31 +896,57 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
   const modelHint = modelCount > topModels.length ? `top ${topModels.length} of ${modelCount}` : ""
   if (report.sessionCount === 0) {
     return (
-      <box flexDirection="column" padding={2} width="100%" alignItems="center" gap={1}>
-        <text fg={base}>
-          <b>Tokensight</b>
+      <box flexDirection="column" padding={2} width="100%" alignItems="center" gap={1} backgroundColor={paper}>
+        <text fg={accent}>
+          <b>✻ TOKENSIGHT</b>
         </text>
-        <text fg={muted}>No usage recorded yet.</text>
-        <text fg={faint}>Send a message, then open /tokens again.</text>
+        <text fg={base}>No usage recorded yet.</text>
+        <text fg={muted}>Send a message, then open /tokens again.</text>
       </box>
     )
   }
   const content = (
-    <box flexDirection="column" width="100%" alignItems="center" flexShrink={0}>
+    <box flexDirection="column" width="100%" alignItems="center" flexShrink={0} backgroundColor={paper}>
       <box
         flexDirection="column"
         width={contentWidth + 4}
         padding={1}
         paddingX={2}
         flexShrink={0}
+        backgroundColor={paper}
       >
         <box flexDirection="row" width="100%" justifyContent="space-between">
           <text fg={accent}>
-            <b>◆ TOKENSIGHT</b>
+            <b>✻ TOKENSIGHT</b>
           </text>
           <text fg={faint}>{`updated ${updated} · ↑/↓ scroll`}</text>
         </box>
         <Rule color={rule} />
+
+        <box
+          flexDirection="column"
+          width="100%"
+          backgroundColor={CLAUDE.hero}
+          paddingX={2}
+          paddingY={1}
+          marginTop={1}
+          flexShrink={0}
+        >
+          <box flexDirection="row" width="100%" justifyContent="space-between">
+            <text fg={CLAUDE.heroMuted} wrapMode="none" truncate={true}>
+              <b>{tight ? "ALL TIME" : "ALL TIME · TOKENS PROCESSED"}</b>
+            </text>
+            <text fg={CLAUDE.heroMuted}>
+              {showValue ? `≈ ${money(report.value)} list value` : `${money(report.totals.cost)} spent`}
+            </text>
+          </box>
+          <BigNumber value={compact(totalTokens)} color={CLAUDE.heroText} accent={CLAUDE.heroAccent} />
+          <text fg={CLAUDE.heroMuted} wrapMode="none" truncate={true}>
+            {`${report.sessionCount} sessions · ${compact(report.steps)} steps · ${folderCount} ${
+              folderCount === 1 ? "folder" : "folders"
+            } · ${share(report.totals.tokens.cacheRead, totalTokens)} cache`}
+          </text>
+        </box>
 
         <box flexDirection="row" width="100%" gap={1} marginTop={1}>
           <StatCard
@@ -857,6 +956,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
             note={todayNote}
             accent={accent}
             raised={raised}
+            base={base}
             muted={muted}
             faint={faint}
           />
@@ -867,23 +967,23 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
             note={weekNote}
             accent={info}
             raised={raised}
-            muted={muted}
-            faint={faint}
-          />
-          <StatCard
-            label="ALL TIME"
-            value={compact(totalTokens)}
-            unit={cardUnit}
-            note={allNote}
-            accent={good}
-            raised={raised}
+            base={base}
             muted={muted}
             faint={faint}
           />
         </box>
 
         {report.current && currentTokens > 0 ? (
-          <box flexDirection="column" border={["left"]} borderColor={accent} paddingLeft={2} marginTop={1}>
+          <box
+            flexDirection="column"
+            backgroundColor={raised}
+            border={["left"]}
+            borderColor={accent}
+            paddingX={2}
+            paddingY={1}
+            marginTop={1}
+            flexShrink={0}
+          >
             <box flexDirection="row" width="100%" justifyContent="space-between">
               <text fg={base} wrapMode="none" truncate={true}>
                 <b>CURRENT</b>
@@ -895,7 +995,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
               </text>
               <text fg={base}>
                 <b>{compact(currentTokens)}</b>
-                <span fg={faint}> tokens{currentValue > 0 ? ` · ≈ ${money(currentValue)}` : ""}</span>
+                <span fg={muted}> tokens{currentValue > 0 ? ` · ≈ ${money(currentValue)}` : ""}</span>
               </text>
             </box>
             <text fg={faint} wrapMode="none" truncate={true}>
@@ -907,18 +1007,22 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
         <box flexDirection="column" width="100%" marginTop={1}>
           {tokenLines.map((line, index) => (
             <box key={index} flexDirection="row" width="100%">
-              <text fg={muted}>{index === 0 ? "TOKENS " : "       "}</text>
+              <text fg={accent}>
+                <b>{index === 0 ? "TOKENS " : "       "}</b>
+              </text>
               <text fg={base}>{line}</text>
             </box>
           ))}
         </box>
         {showValue ? (
           <box flexDirection="row" width="100%" marginTop={1}>
-            <text fg={muted}>VALUE </text>
+            <text fg={accent}>
+              <b>VALUE </b>
+            </text>
             <text fg={good}>
               <b>{`≈ ${money(report.value)}`}</b>
             </text>
-            <text fg={faint}>
+            <text fg={muted}>
               {contentWidth >= 88
                 ? ` at published list prices · ${money(report.totals.cost)} spent · ≈ ${money(valuePerBillion)}/B effective${
                     pricedShare >= 0.995 ? "" : ` · ${share(report.pricedTokens, totalTokens)} priced`
@@ -930,7 +1034,9 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           </box>
         ) : (
           <box flexDirection="row" width="100%" marginTop={1}>
-            <text fg={muted}>SPENT </text>
+            <text fg={accent}>
+              <b>SPENT </b>
+            </text>
             <text fg={base}>{money(report.totals.cost)}</text>
           </box>
         )}
@@ -939,7 +1045,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
 
         <box flexDirection="row" width="100%" gap={2} marginTop={1}>
           <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
-            <SectionTitle title="ACTIVITY" hint={activityHint} base={base} faint={faint} />
+            <SectionTitle title="ACTIVITY" hint={activityHint} base={accent} faint={faint} />
             {dayRows.map((item) => (
               <box key={item.key} flexDirection="row" width="100%">
                 <text fg={muted} wrapMode="none" truncate={true}>
@@ -957,7 +1063,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           </box>
 
           <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
-            <SectionTitle title="MODELS" hint={modelHint} base={base} faint={faint} />
+            <SectionTitle title="MODELS" hint={modelHint} base={accent} faint={faint} />
             {topModels.map((item) => (
               <box key={item.label} flexDirection="row" width="100%">
                 <text
@@ -982,8 +1088,8 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
         <Rule color={rule} />
 
         <box flexDirection="row" width="100%" justifyContent="space-between">
-          <text fg={base}>
-            <b>{`SESSIONS · ${allSessions.length}`}</b>
+          <text fg={accent}>
+            <b>{`✻ SESSIONS · ${allSessions.length}`}</b>
           </text>
           <text fg={faint}>{tight ? "" : "sorted by tokens"}</text>
         </box>
@@ -1010,21 +1116,36 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
 
   if (panel) {
     return (
-      <scrollbox
-        ref={(node: any) => (panelScroll = node)}
-        flexGrow={1}
-        minHeight={0}
-        focused={true}
-        flexDirection="column"
-      >
-        {content}
-      </scrollbox>
+      <box flexGrow={1} minHeight={0} width="100%" backgroundColor={paper}>
+        <scrollbox
+          ref={(node: any) => (panelScroll = node)}
+          flexGrow={1}
+          minHeight={0}
+          focused={true}
+          flexDirection="column"
+          verticalScrollbarOptions={{
+            trackOptions: { foregroundColor: CLAUDE.accent, backgroundColor: CLAUDE.line },
+          }}
+        >
+          {content}
+        </scrollbox>
+      </box>
     )
   }
   return (
-    <scrollbox height={dialogHeight} focused={true} flexDirection="column" width="100%">
-      {content}
-    </scrollbox>
+    <box height={dialogHeight} width="100%" backgroundColor={paper}>
+      <scrollbox
+        height={dialogHeight}
+        focused={true}
+        flexDirection="column"
+        width="100%"
+        verticalScrollbarOptions={{
+          trackOptions: { foregroundColor: CLAUDE.accent, backgroundColor: CLAUDE.line },
+        }}
+      >
+        {content}
+      </scrollbox>
+    </box>
   )
 }
 

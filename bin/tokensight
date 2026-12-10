@@ -391,12 +391,16 @@ function dayLabel(key) {
 
 function makePaint(enabled) {
   const wrap = (open, close) => (text) => (enabled ? `\x1b[${open}m${text}\x1b[${close}m` : String(text))
+  const color = (code) => wrap(`38;5;${code}`, 39)
   return {
     bold: wrap(1, 22),
-    dim: wrap(2, 22),
-    green: wrap(32, 39),
-    yellow: wrap(33, 39),
-    cyan: wrap(36, 39),
+    dim: color(246),
+    accent: color(173),
+    olive: color(107),
+    sand: color(180),
+    muted: color(246),
+    faint: color(243),
+    line: color(239),
   }
 }
 
@@ -571,10 +575,10 @@ async function showPricing(options) {
     const result = await refreshPricingCache()
     process.stdout.write(
       [
-        `  ${paint.cyan(paint.bold("◆ TOKENSIGHT"))}${paint.dim("  prices")}`,
-        `  ${paint.green(paint.bold(`${result.count.toLocaleString("en-US")} models priced`))}${paint.dim(" from models.dev")}`,
-        `  ${paint.dim("Cache")}  ${result.file.replace(os.homedir(), "~")}`,
-        `  ${paint.dim("Note")}   ${result.catalog.note}`,
+        `  ${paint.accent(paint.bold("✻ TOKENSIGHT"))}${paint.faint("  prices")}`,
+        `  ${paint.olive(paint.bold(`${result.count.toLocaleString("en-US")} models priced`))}${paint.faint(" from models.dev")}`,
+        `  ${paint.faint("Cache")}  ${result.file.replace(os.homedir(), "~")}`,
+        `  ${paint.faint("Note")}   ${result.catalog.note}`,
       ].join("\n") + "\n",
     )
   } catch (error) {
@@ -843,20 +847,20 @@ async function syncFromDatabase(options) {
   } catch {}
   const paint = makePaint(options.color)
   const W = Math.min(112, Math.max(62, process.stdout.columns || 100))
-  const line = "  " + paint.dim("─".repeat(W - 2))
+  const line = "  " + paint.line("─".repeat(W - 2))
   const root = dataRoot().replace(os.homedir(), "~")
-  const row = (label, value) => `  ${paint.dim(pad(label, 10))}${value}`
+  const row = (label, value) => `  ${paint.faint(pad(label, 10))}${value}`
   process.stdout.write(
     [
-      `  ${paint.cyan(paint.bold("◆ TOKENSIGHT"))}${paint.dim("  sync")}`,
+      `  ${paint.accent(paint.bold("✻ TOKENSIGHT"))}${paint.faint("  sync")}`,
       line,
       row("Sessions", sessionCount.toLocaleString("en-US")),
       row("Steps", `${messageCount.toLocaleString("en-US")} assistant messages`),
       row("Folders", String(locations)),
       row("Range", `${first} → ${last}`),
-      row("Total", paint.green(paint.bold(`${compact(tokenTotal(grand))} tokens`))),
-      row("Prices", paint.dim(priceRow)),
-      row("Ledger", paint.dim(root)),
+      row("Total", paint.olive(paint.bold(`${compact(tokenTotal(grand))} tokens`))),
+      row("Prices", paint.faint(priceRow)),
+      row("Ledger", paint.faint(root)),
     ].join("\n") + "\n",
   )
 }
@@ -1050,7 +1054,7 @@ async function main() {
     : "not flushed yet"
   const W = Math.min(112, Math.max(62, process.stdout.columns || 100))
   const IW = W - 2
-  const line = "  " + paint.dim("─".repeat(IW))
+  const line = "  " + paint.line("─".repeat(IW))
   const out = []
 
   const spread = (leftColored, leftPlain, rightColored, rightPlain) => {
@@ -1061,9 +1065,9 @@ async function main() {
   const wideHeader = IW >= 80
   out.push(
     spread(
-      paint.cyan(paint.bold("◆ TOKENSIGHT")),
-      "◆ TOKENSIGHT",
-      paint.dim(`ledger ${updated}`),
+      paint.accent(paint.bold("✻ TOKENSIGHT")),
+      "✻ TOKENSIGHT",
+      paint.faint(`ledger ${updated}`),
       `ledger ${updated}`,
     ),
   )
@@ -1075,9 +1079,9 @@ async function main() {
     : ""
   out.push(
     spread(
-      paint.dim(secondLeft),
+      paint.faint(secondLeft),
       secondLeft,
-      paint.dim(secondRight),
+      paint.faint(secondRight),
       secondRight,
     ),
   )
@@ -1086,16 +1090,15 @@ async function main() {
   const filtered = Boolean(options.location || options.since)
   if (IW >= 86) {
     const cardWidth = Math.floor((IW - 4) / 3)
-    const inner = cardWidth - 4
     const card = (title, value, note, color) => {
-      const topFill = Math.max(0, cardWidth - title.length - 5)
+      const valueText = ` ${value} tokens`
       return [
-        paint.dim("╭─ ") + color(paint.bold(title)) + paint.dim(` ${"─".repeat(topFill)}╮`),
-        paint.dim("│ ") + " ".repeat(inner) + paint.dim(" │"),
-        paint.dim("│ ") + color(paint.bold(pad(`${value} tokens`, inner))) + paint.dim(" │"),
-        paint.dim("│ ") + " ".repeat(inner) + paint.dim(" │"),
-        paint.dim("│ ") + paint.dim(pad(note, inner)) + paint.dim(" │"),
-        paint.dim("╰" + "─".repeat(cardWidth - 2) + "╯"),
+        color("█".repeat(cardWidth)),
+        paint.muted(paint.bold(pad(` ${title}`, cardWidth))),
+        paint.bold(` ${value}`) +
+          paint.muted(" tokens") +
+          " ".repeat(Math.max(0, cardWidth - valueText.length)),
+        paint.faint(pad(` ${note}`, cardWidth)),
       ]
     }
     const cards = [
@@ -1103,29 +1106,29 @@ async function main() {
         filtered ? "TODAY · GLOBAL" : "TODAY",
         compact(tokenTotal(today.tokens)),
         cardNote(todayValue, n(today.cost), `${compact(n(today.count))} steps`),
-        paint.bold,
+        paint.accent,
       ),
       card(
         filtered ? "7 DAYS · GLOBAL" : "LAST 7 DAYS",
         compact(tokenTotal(week.tokens)),
         cardNote(weekValue, week.cost, `${activeDays} active days`),
-        paint.cyan,
+        paint.olive,
       ),
       card(
         filtered ? "MATCHING" : "ALL TIME",
         compact(total),
         cardNote(totalValue, totals.cost, `${rows.length} sessions`),
-        paint.green,
+        paint.sand,
       ),
     ]
     for (let row = 0; row < cards[0].length; row++) {
       out.push("  " + cards.map((entry) => entry[row]).join("  "))
     }
   } else {
-    out.push(`  ${paint.bold(filtered ? "Today*" : "Today")}       ${padStart(compact(tokenTotal(today.tokens)), 8)} tokens   ${cardNote(todayValue, n(today.cost), `${compact(n(today.count))} steps`)}`)
-    out.push(`  ${paint.cyan(filtered ? "7 days*" : "Last 7 days")}  ${padStart(compact(tokenTotal(week.tokens)), 8)} tokens   ${cardNote(weekValue, week.cost, `${activeDays} active days`)}`)
-    out.push(`  ${paint.green(filtered ? "Matching" : "All time")}     ${padStart(compact(total), 8)} tokens   ${cardNote(totalValue, totals.cost, `${rows.length} sessions`)}`)
-    if (filtered) out.push(paint.dim("  * global, not affected by the filter"))
+    out.push(`  ${paint.accent(paint.bold(filtered ? "Today*" : "Today"))}       ${padStart(compact(tokenTotal(today.tokens)), 8)} tokens   ${paint.faint(cardNote(todayValue, n(today.cost), `${compact(n(today.count))} steps`))}`)
+    out.push(`  ${paint.olive(paint.bold(filtered ? "7 days*" : "Last 7 days"))}  ${padStart(compact(tokenTotal(week.tokens)), 8)} tokens   ${paint.faint(cardNote(weekValue, week.cost, `${activeDays} active days`))}`)
+    out.push(`  ${paint.sand(paint.bold(filtered ? "Matching" : "All time"))}     ${padStart(compact(total), 8)} tokens   ${paint.faint(cardNote(totalValue, totals.cost, `${rows.length} sessions`))}`)
+    if (filtered) out.push(paint.faint("  * global, not affected by the filter"))
   }
 
   const tokenItems = [
@@ -1154,14 +1157,14 @@ async function main() {
   ]
   const tokenOneLinePlain = `TOKENS  ${tokenItems.map((item) => item.plain).join(" · ")}`
   if (tokenOneLinePlain.length <= IW) {
-    out.push(`  ${paint.dim("TOKENS")}  ${tokenItems.map((item) => item.colored).join(paint.dim(" · "))}`)
+    out.push(`  ${paint.accent(paint.bold("TOKENS"))}  ${tokenItems.map((item) => item.colored).join(paint.faint(" · "))}`)
   } else {
     const first = tokenItems.slice(0, 2)
     let rest = tokenItems.slice(2)
     const restPlain = rest.map((item) => item.plain).join(" · ")
     if (10 + restPlain.length > IW && totals.tokens.cacheWrite === 0) rest = rest.slice(0, 2)
-    out.push(`  ${paint.dim("TOKENS")}  ${first.map((item) => item.colored).join(paint.dim(" · "))}`)
-    out.push(`          ${rest.map((item) => item.colored).join(paint.dim(" · "))}`)
+    out.push(`  ${paint.accent(paint.bold("TOKENS"))}  ${first.map((item) => item.colored).join(paint.faint(" · "))}`)
+    out.push(`          ${rest.map((item) => item.colored).join(paint.faint(" · "))}`)
   }
 
   if (totalValue > 0) {
@@ -1173,18 +1176,18 @@ async function main() {
           }${coverage}`
         : ` list value · ${money(totals.cost)} spent`
     out.push(
-      `  ${paint.dim("VALUE")}   ${paint.green(paint.bold(`≈ ${money(totalValue)}`))}${paint.dim(detail)}`,
+      `  ${paint.accent(paint.bold("VALUE"))}   ${paint.olive(paint.bold(`≈ ${money(totalValue)}`))}${paint.faint(detail)}`,
     )
   } else if (total > 0) {
     out.push(
-      `  ${paint.dim("VALUE")}   ${paint.dim("no list prices yet · run tokensight sync to refresh the catalog")}`,
+      `  ${paint.accent(paint.bold("VALUE"))}   ${paint.faint("no list prices yet · run tokensight sync to refresh the catalog")}`,
     )
   }
 
   if (dayEntries.length) {
     out.push(line)
     out.push(
-      `  ${paint.cyan("◆")} ${paint.bold("ACTIVITY")}  ${paint.dim(
+      `  ${paint.accent(paint.bold("ACTIVITY"))}  ${paint.faint(
         `${filtered ? "global · " : ""}${
           options.days > 0 && Object.keys(days).length > options.days ? `last ${options.days} days` : "all recorded days"
         }`,
@@ -1199,11 +1202,11 @@ async function main() {
       const cells = bar(dayTotal / peak, Math.min(24, Math.max(12, IW - 44)))
       const amount = dayCost ? money(n(value.cost)) : valueLabel(dayValue)
       out.push(
-        `  ${paint.dim(pad(dayLabel(key), 11))} ${paint.cyan("█".repeat(cells.filled))}${paint.dim(
+        `  ${paint.muted(pad(dayLabel(key), 11))} ${paint.olive("█".repeat(cells.filled))}${paint.faint(
           "░".repeat(cells.empty),
-        )}  ${padStart(compact(dayTotal), 8)}${paint.dim(
+        )}  ${padStart(compact(dayTotal), 8)}${paint.faint(
           `  ${share(dayTotal, dayTotalShown).padStart(4)}`,
-        )}  ${paint.dim(amount.padStart(9))}`,
+        )}  ${paint.faint(amount.padStart(9))}`,
       )
     }
   }
@@ -1218,7 +1221,7 @@ async function main() {
     const barsWidth = Math.min(18, Math.max(8, IW - modelLabelWidth - 24 - moneyWidth))
     out.push(line)
     out.push(
-      `  ${paint.green("◆")} ${paint.bold("MODELS")}  ${paint.dim(
+      `  ${paint.accent(paint.bold("MODELS"))}  ${paint.faint(
         (filtered ? "global · " : "") +
           (modelEntries.length > shownModels.length ? `top ${shownModels.length} of ${modelEntries.length}` : `${modelEntries.length} models`) +
           (modelHasValue ? " · ≈ list value" : ""),
@@ -1228,11 +1231,11 @@ async function main() {
       const cells = bar(item.total / modelPeak, barsWidth)
       const amount = modelCost ? money(n(item.value.cost)) : valueLabel(item.valueUsd)
       out.push(
-        `  ${paint.dim(pad(shortModel(item.key), modelLabelWidth))} ${paint.green("█".repeat(cells.filled))}${paint.dim(
+        `  ${paint.muted(pad(shortModel(item.key), modelLabelWidth))} ${paint.olive("█".repeat(cells.filled))}${paint.faint(
           "░".repeat(cells.empty),
-        )}  ${padStart(compact(item.total), 8)}${paint.dim(
+        )}  ${padStart(compact(item.total), 8)}${paint.faint(
           `  ${share(item.total, total).padStart(4)}`,
-        )}${moneyWidth ? `  ${paint.dim(amount.padStart(9))}` : ""}`,
+        )}${moneyWidth ? `  ${paint.olive(amount.padStart(9))}` : ""}`,
       )
     }
   }
@@ -1249,18 +1252,18 @@ async function main() {
     spread(
       (() => {
         const details = `  ${rows.length} sessions · sorted by tokens`
-        return paint.bold("SESSIONS") + paint.dim(details)
+        return paint.accent(paint.bold("✻ SESSIONS")) + paint.faint(details)
       })(),
-      `SESSIONS  ${rows.length} sessions · sorted by tokens`,
-      paint.dim(shown.length < rows.length ? `top ${shown.length}` : "all shown"),
+      `✻ SESSIONS  ${rows.length} sessions · sorted by tokens`,
+      paint.faint(shown.length < rows.length ? `top ${shown.length}` : "all shown"),
       shown.length < rows.length ? `top ${shown.length}` : "all shown",
     ),
   )
   out.push(
-    `  ${paint.dim(pad("#", 4) + " ")}${paint.dim(pad("SESSION", titleWidth))}  ${paint.dim(
+    `  ${paint.faint(pad("#", 4) + " ")}${paint.faint(pad("SESSION", titleWidth))}  ${paint.faint(
       pad("FOLDER", folderWidth),
-    )}  ${paint.dim(padStart("TOKENS", 8))}  ${paint.dim(padStart("UPDATED", 7))}${
-      amountWidth ? `  ${paint.dim(padStart(showSessionCost ? "COST" : "≈VALUE", amountWidth))}` : ""
+    )}  ${paint.faint(padStart("TOKENS", 8))}  ${paint.faint(padStart("UPDATED", 7))}${
+      amountWidth ? `  ${paint.faint(padStart(showSessionCost ? "COST" : "≈VALUE", amountWidth))}` : ""
     }`,
   )
   let index = 0
@@ -1269,20 +1272,20 @@ async function main() {
     const title = row.title || row.id
     const titleCell = pad(title + (row.deleted ? " †" : ""), titleWidth)
     out.push(
-      `  ${paint.dim(padStart(String(index), 4) + " ")}${row.deleted ? paint.dim(titleCell) : titleCell}  ${paint.dim(
+      `  ${paint.faint(padStart(String(index), 4) + " ")}${row.deleted ? paint.faint(titleCell) : titleCell}  ${paint.muted(
         pad(folderName(row.directory), folderWidth),
-      )}  ${(index <= 3 ? paint.green : (value) => value)(padStart(compact(tokenTotal(row.tokens)), 8))}  ${paint.dim(
+      )}  ${(index <= 3 ? paint.olive : (value) => value)(padStart(compact(tokenTotal(row.tokens)), 8))}  ${paint.faint(
         padStart(ago(row.updated), 7),
-      )}${amountWidth ? `  ${paint.dim(padStart(showSessionCost ? money(row.cost) : valueLabel(row.value), amountWidth))}` : ""}`,
+      )}${amountWidth ? `  ${paint.faint(padStart(showSessionCost ? money(row.cost) : valueLabel(row.value), amountWidth))}` : ""}`,
     )
   }
-  if (shown.length === 0) out.push(paint.dim("  no sessions match these filters"))
+  if (shown.length === 0) out.push(paint.faint("  no sessions match these filters"))
   out.push(line)
-  out.push(`  ${paint.dim("Ledger")}  ${dataRoot().replace(os.homedir(), "~")}`)
+  out.push(`  ${paint.faint("Ledger")}  ${dataRoot().replace(os.homedir(), "~")}`)
   out.push(
     IW >= 88
-      ? `  ${paint.dim("More")}    tokensight sync  ·  --json  ·  --csv  ·  --limit N  ·  --days N  ·  --location S`
-      : `  ${paint.dim("More")}    sync · --json · --csv · --limit · --days · --location`,
+      ? `  ${paint.faint("More")}    tokensight sync  ·  --json  ·  --csv  ·  --limit N  ·  --days N  ·  --location S`
+      : `  ${paint.faint("More")}    sync · --json · --csv · --limit · --days · --location`,
   )
 
   process.stdout.write(out.join("\n") + "\n")

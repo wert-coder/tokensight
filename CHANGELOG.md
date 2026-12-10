@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — 2026-12-10
+
+- Redesigned the report around a warm, Claude-inspired palette: paper
+  background, cream cards, ink text, and coral and olive accents.
+- All-time token usage is now the hero: a dark panel with five-row block digits,
+  plus session, step, folder, and cache-share totals. Today and Last 7 Days are
+  cards with four-row digits and coloured top strips.
+- Restyled the header, value lines, activity and model sections, current-session
+  strip, empty state, dialog fallback, and scrollbar.
+- Brought the `tokensight` CLI onto the same palette, with a coral header,
+  olive bars, and coloured summary-card strips.
+- Added a report screenshot to the README and updated the walkthrough.
+
 ## 0.3.1 — 2026-12-09
 
 - Fixed the full-screen report clipping on short terminals: at 80×24 the header
