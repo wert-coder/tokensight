@@ -3,7 +3,8 @@
  * Tokensight — permanent token, cost, and list-price reports for OpenCode.
  *
  * Reads ~/.local/share/opencode/token-ledger/*.json, written by the
- * Tokensight plugin. Pure file reads: no server, no model calls.
+ * Tokensight plugin. Reports never call a model. `sync` imports OpenCode's
+ * local database; only `prices` uses the network.
  *
  * Usage:
  *   tokensight                 summary + days + models + every session
@@ -65,6 +66,18 @@ function dayKey(ts) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
 }
 
+function recentDayKeys(count) {
+  const keys = []
+  const noon = new Date()
+  noon.setHours(12, 0, 0, 0)
+  for (let index = 0; index < count; index++) {
+    const date = new Date(noon)
+    date.setDate(noon.getDate() - index)
+    keys.push(dayKey(date.getTime()))
+  }
+  return keys
+}
+
 function dataRoot() {
   const xdg = process.env.XDG_DATA_HOME
   const base = xdg && xdg.length > 0 ? xdg : path.join(os.homedir(), ".local", "share")
@@ -72,7 +85,7 @@ function dataRoot() {
 }
 
 function parseArgs(argv) {
-  const options = { json: false, csv: false, sync: false, prices: false, color: process.stdout.isTTY === true, limit: 0, days: 14, since: undefined, location: undefined }
+  const options = { json: false, csv: false, sync: false, prices: false, color: process.stdout.isTTY === true, limit: 0, days: 14, since: undefined, location: undefined, errors: [] }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === "sync") options.sync = true
@@ -80,15 +93,36 @@ function parseArgs(argv) {
     else if (arg === "--json") options.json = true
     else if (arg === "--csv") options.csv = true
     else if (arg === "--no-color") options.color = false
-    else if (arg === "--limit" || arg === "-n") options.limit = Math.max(0, parseInt(argv[++i] ?? "0", 10) || 0)
-    else if (arg === "--days" || arg === "-d") options.days = Math.max(0, parseInt(argv[++i] ?? "14", 10) || 0)
-    else if (arg === "--since") options.since = argv[++i]
-    else if (arg === "--location" || arg === "-l") options.location = argv[++i]
-    else if (arg === "--help" || arg === "-h") options.help = true
-    else {
-      process.stderr.write(`unknown option: ${arg}\n`)
-      options.help = true
-    }
+    else if (arg === "--limit" || arg === "-n") {
+      const value = argv[++i]
+      if (value === undefined || !/^\d+$/.test(value)) options.errors.push(`invalid number for --limit: ${value ?? ""}`)
+      else options.limit = parseInt(value, 10)
+    } else if (arg === "--days" || arg === "-d") {
+      const value = argv[++i]
+      if (value === undefined || !/^\d+$/.test(value)) options.errors.push(`invalid number for --days: ${value ?? ""}`)
+      else options.days = parseInt(value, 10)
+    } else if (arg === "--since") {
+      const value = argv[++i]
+      const date = value ? new Date(`${value}T00:00:00`) : undefined
+      const valid =
+        Boolean(value) &&
+        /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+        date !== undefined &&
+        Number.isFinite(date.getTime()) &&
+        date.getFullYear() === Number(value.slice(0, 4)) &&
+        date.getMonth() + 1 === Number(value.slice(5, 7)) &&
+        date.getDate() === Number(value.slice(8, 10))
+      if (!valid) {
+        options.errors.push(`invalid date for --since: ${value ?? ""} (expected YYYY-MM-DD)`)
+      } else {
+        options.since = value
+      }
+    } else if (arg === "--location" || arg === "-l") {
+      const value = argv[++i]
+      if (!value) options.errors.push("missing value for --location")
+      else options.location = value
+    } else if (arg === "--help" || arg === "-h") options.help = true
+    else options.errors.push(`unknown option: ${arg}`)
   }
   return options
 }
@@ -154,26 +188,44 @@ function mergeSessions(ledgers) {
         models: raw.models && typeof raw.models === "object" ? raw.models : undefined,
         modelCount: Object.keys(raw.models ?? {}).length,
         forkedFrom: raw.forkedFrom ? String(raw.forkedFrom) : undefined,
+        baseline: tokensFrom(raw.baseline),
+        baselineCost: n(raw.baselineCost),
+        baselineInTotals: raw.baselineInTotals === true,
+        movedTo: raw.movedTo ? String(raw.movedTo) : undefined,
       }
       const current = rows.get(id)
       if (!current) {
         rows.set(id, next)
         continue
       }
+      // After a move the source row is frozen and the destination row holds
+      // the full cumulative total. Prefer the destination copy.
+      const currentMoved = Boolean(current.movedTo)
+      const nextMoved = Boolean(next.movedTo)
+      const splitMove = currentMoved !== nextMoved
+      const base = currentMoved && !nextMoved ? next : current
       rows.set(id, {
-        ...current,
+        ...base,
         title: next.title || current.title,
-        directory: next.directory || current.directory,
+        directory: base.directory || current.directory || next.directory,
         created: Math.min(current.created || next.created, next.created || current.created) || 0,
         updated: Math.max(current.updated, next.updated),
         tokens: tokenMax(current.tokens, next.tokens),
         cost: Math.max(current.cost, next.cost),
-        steps: Math.max(current.steps, next.steps),
+        steps: splitMove ? current.steps + next.steps : Math.max(current.steps, next.steps),
         deleted: current.deleted && next.deleted,
         currentModel: next.currentModel || current.currentModel,
-        models: modelsTokens(next.models) >= modelsTokens(current.models) ? next.models : current.models,
+        models: splitMove
+          ? combineModels(current.models, next.models)
+          : modelsTokens(next.models) >= modelsTokens(current.models)
+            ? next.models
+            : current.models,
         modelCount: Math.max(current.modelCount, next.modelCount),
         forkedFrom: next.forkedFrom || current.forkedFrom,
+        baseline: tokenMax(current.baseline ?? zeroTokens(), next.baseline ?? zeroTokens()),
+        baselineCost: Math.max(current.baselineCost ?? 0, next.baselineCost ?? 0),
+        baselineInTotals: current.baselineInTotals === true || next.baselineInTotals === true,
+        movedTo: currentMoved && nextMoved ? current.movedTo : undefined,
       })
     }
   }
@@ -243,26 +295,26 @@ function loadPricing() {
   return pricingCache
 }
 
-function priceKey(key) {
-  let value = String(key || "").toLowerCase()
-  const variant = value.indexOf("#")
-  if (variant >= 0) value = value.slice(0, variant)
-  if (value.includes("/")) value = value.slice(value.lastIndexOf("/") + 1)
-  return value
-}
-
 function priceFor(key, pricing) {
   const prices = pricing?.prices ?? {}
-  let id = priceKey(key)
-  const seen = new Set()
-  while (id && !seen.has(id)) {
-    seen.add(id)
-    if (prices[id]) return prices[id]
-    if (id.endsWith("-free")) {
-      id = id.slice(0, -5)
-      continue
+  const raw = String(key || "").toLowerCase()
+  const variant = raw.indexOf("#")
+  const full = (variant >= 0 ? raw.slice(0, variant) : raw).replace(/\/+$/, "")
+  if (!full) return undefined
+  const base = full.includes("/") ? full.slice(full.lastIndexOf("/") + 1) : full
+  const candidates = full === base ? [full] : [full, base]
+  for (const candidate of candidates) {
+    let id = candidate
+    const seen = new Set()
+    while (id && !seen.has(id)) {
+      seen.add(id)
+      if (prices[id]) return prices[id]
+      if (id.endsWith("-free")) {
+        id = id.slice(0, -5)
+        continue
+      }
+      break
     }
-    break
   }
   return undefined
 }
@@ -283,6 +335,19 @@ function modelsTokens(models) {
   let total = 0
   for (const usage of Object.values(models ?? {})) total += tokenTotal(tokensFrom(usage?.tokens))
   return total
+}
+
+function combineModels(a, b) {
+  const result = {}
+  for (const source of [a, b]) {
+    for (const [key, usage] of Object.entries(source ?? {})) {
+      const entry = (result[key] ??= zeroUsage())
+      entry.tokens = tokenAdd(entry.tokens, tokensFrom(usage?.tokens))
+      entry.cost += n(usage?.cost)
+      entry.count += n(usage?.count)
+    }
+  }
+  return result
 }
 
 function modelValue(key, usage, pricing, blended) {
@@ -354,16 +419,20 @@ function share(part, total) {
 function shortModel(key) {
   if (key === "_unknown") return "unknown model"
   if (key === "_unattributed") return "unattributed history"
-  if (key.startsWith("_auxiliary/")) return `aux · ${key.slice("_auxiliary/".length)}`
+  if (key.startsWith("_auxiliary/")) return cleanText(`aux · ${key.slice("_auxiliary/".length)}`)
   const body = key.startsWith("opencode/") ? key.slice("opencode/".length) : key
-  return body.length > 28 && body.includes("#") ? body.slice(0, body.indexOf("#")) : body
+  return cleanText(body.length > 28 && body.includes("#") ? body.slice(0, body.indexOf("#")) : body)
+}
+
+function cleanText(value) {
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
 }
 
 function folderName(directory) {
   if (!directory) return "—"
   const clean = directory.length > 1 ? directory.replace(/\/+$/, "") : directory
   if (clean === os.homedir()) return "~"
-  return path.basename(clean) || clean
+  return cleanText(path.basename(clean) || clean)
 }
 
 function ago(ts) {
@@ -385,7 +454,7 @@ function bar(fraction, width) {
 function dayLabel(key) {
   const today = dayKey(Date.now())
   if (key === today) return "Today"
-  if (key === dayKey(Date.now() - 86_400_000)) return "Yesterday"
+  if (key === recentDayKeys(2)[1]) return "Yesterday"
   return new Date(`${key}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })
 }
 
@@ -478,18 +547,41 @@ function summarizeLedger(ledger) {
 
 function loadLedger(directory) {
   const file = path.join(dataRoot(), `ledger-${hashDirectory(directory)}.json`)
+  let text
   try {
-    const value = JSON.parse(fs.readFileSync(file, "utf8"))
+    text = fs.readFileSync(file, "utf8")
+  } catch {
+    return { ledger: blankLedger(directory), file, existed: false }
+  }
+  try {
+    const value = JSON.parse(text)
     if (value?.version === 1 && value.sessions) return { ledger: value, file, existed: true }
-  } catch {}
-  return { ledger: blankLedger(directory), file, existed: false }
+    throw new Error("unsupported ledger")
+  } catch {
+    const backup = `${file}.corrupt-${Date.now()}`
+    try {
+      fs.renameSync(file, backup)
+    } catch {}
+    return { ledger: blankLedger(directory), file, existed: false, backup }
+  }
 }
 
 function writeLedger(file, ledger) {
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2))
-  fs.renameSync(tmp, file)
+  const directory = path.dirname(file)
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+  try {
+    fs.chmodSync(directory, 0o700)
+  } catch {}
+  const tmp = `${file}.${process.pid}.${require("node:crypto").randomBytes(4).toString("hex")}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2), { mode: 0o600 })
+    fs.renameSync(tmp, file)
+  } catch (error) {
+    try {
+      fs.unlinkSync(tmp)
+    } catch {}
+    throw error
+  }
 }
 
 const PRICE_PROVIDERS = [
@@ -525,7 +617,7 @@ function buildPricingCatalog(api) {
     for (const [modelID, model] of Object.entries(provider?.models ?? {})) {
       const cost = model?.cost
       if (!cost || (!(cost.input > 0) && !(cost.output > 0))) continue
-      const key = modelID.toLowerCase()
+      const keys = [modelID.toLowerCase(), `${providerID}/${modelID}`.toLowerCase()]
       const entry = {
         input: n(cost.input),
         output: n(cost.output),
@@ -535,8 +627,10 @@ function buildPricingCatalog(api) {
         label: model.name || modelID,
         provider: providerID,
       }
-      const current = byModel.get(key)
-      if (!current || rank.get(providerID) < rank.get(current.provider)) byModel.set(key, entry)
+      for (const key of keys) {
+        const current = byModel.get(key)
+        if (!current || rank.get(providerID) < rank.get(current.provider)) byModel.set(key, entry)
+      }
     }
   }
   const prices = {}
@@ -558,10 +652,20 @@ async function refreshPricingCache() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const catalog = buildPricingCatalog(await response.json())
     const file = path.join(dataRoot(), "pricing.json")
-    fs.mkdirSync(dataRoot(), { recursive: true })
-    const tmp = `${file}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(catalog) + "\n")
-    fs.renameSync(tmp, file)
+    fs.mkdirSync(dataRoot(), { recursive: true, mode: 0o700 })
+    try {
+      fs.chmodSync(dataRoot(), 0o700)
+    } catch {}
+    const tmp = `${file}.${process.pid}.${require("node:crypto").randomBytes(4).toString("hex")}.tmp`
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(catalog) + "\n", { mode: 0o600 })
+      fs.renameSync(tmp, file)
+    } catch (error) {
+      try {
+        fs.unlinkSync(tmp)
+      } catch {}
+      throw error
+    }
     pricingCache = undefined
     return { file, count: Object.keys(catalog.prices).length, catalog }
   } finally {
@@ -592,7 +696,7 @@ async function syncFromDatabase(options) {
   try {
     ;({ DatabaseSync } = require("node:sqlite"))
   } catch {
-    process.stderr.write("tokensight sync needs Node 22+ (node:sqlite).\n")
+    process.stderr.write("tokensight sync needs Node.js 22.13+ (node:sqlite).\n")
     process.exitCode = 1
     return
   }
@@ -616,7 +720,7 @@ async function syncFromDatabase(options) {
     .all()
   const messages = db
     .prepare(
-      `select session_id, time_created,
+      `select session_id, type, time_created,
               cast(json_extract(data,'$.tokens.input') as integer) as input,
               cast(json_extract(data,'$.tokens.output') as integer) as output,
               cast(json_extract(data,'$.tokens.reasoning') as integer) as reasoning,
@@ -627,9 +731,12 @@ async function syncFromDatabase(options) {
               json_extract(data,'$.model.id') as model_id,
               json_extract(data,'$.model.variant') as variant
        from session_message
-       where type='assistant'
-         and json_extract(data,'$.time.completed') is not null
-         and json_extract(data,'$.tokens') is not null`,
+       where (type='assistant'
+                and json_extract(data,'$.time.completed') is not null
+                and json_extract(data,'$.tokens') is not null)
+          or (type='compaction'
+                and json_extract(data,'$.tokens') is not null
+                and (json_extract(data,'$.status') is null or json_extract(data,'$.status') != 'running'))`,
     )
     .all()
   db.close()
@@ -656,10 +763,55 @@ async function syncFromDatabase(options) {
     list.push(session)
   }
 
+  // Repair rows that were moved before this version of the plugin learned to
+  // handle `session.moved`. The old folder copy is frozen and the destination
+  // gets the old totals as its baseline, so days are not counted twice.
+  const dbDirectory = new Map(sessions.map((session) => [session.id, session.directory]))
+  const previousMove = new Map()
+  if (fs.existsSync(dataRoot())) {
+    for (const name of fs.readdirSync(dataRoot())) {
+      if (!/^ledger-[0-9a-f]+\.json$/.test(name)) continue
+      const file = path.join(dataRoot(), name)
+      let value
+      try {
+        value = JSON.parse(fs.readFileSync(file, "utf8"))
+      } catch {
+        continue
+      }
+      if (value?.version !== 1 || !value.sessions) continue
+      const home = String(value.location?.directory ?? "").replace(/\/+$/, "")
+      let changed = false
+      for (const [id, row] of Object.entries(value.sessions)) {
+        const target = dbDirectory.get(id)
+        if (!target) continue
+        const alreadyMoved = row.movedTo === target
+        // Older plugins updated `directory` in place without marking the row
+        // as moved. A row that no longer matches its ledger's own folder is
+        // stale even when its directory already points at the destination.
+        const belongsHere = String(row.directory ?? "").replace(/\/+$/, "") === home
+        if (belongsHere && target === row.directory && !alreadyMoved) continue
+        if (options.location && !target.toLowerCase().includes(options.location.toLowerCase())) continue
+        previousMove.set(id, {
+          tokens: tokensFrom(row.tokens),
+          cost: n(row.cost),
+          baseline: tokensFrom(row.baseline),
+          baselineCost: n(row.baselineCost),
+          baselineInTotals: row.baselineInTotals === true,
+          forked: Boolean(row.forkedFrom),
+          lastSeen: n(row.lastSeen),
+        })
+        if (alreadyMoved) continue
+        row.movedTo = target
+        row.directory = target
+        changed = true
+      }
+      if (changed) writeLedger(file, value)
+    }
+  }
+
   let locations = 0
   let sessionCount = 0
   let messageCount = 0
-  let created = 0
   let earliest = Infinity
   let latest = 0
   const grand = zeroTokens()
@@ -685,6 +837,41 @@ async function syncFromDatabase(options) {
       const total = sessionTokens(session)
       const sessionCost = n(session.cost)
       const existing = ledger.sessions[id]
+      const previous = previousMove.get(id)
+      let baseline = existing ? tokensFrom(existing.baseline) : zeroTokens()
+      let baselineCost = existing ? n(existing.baselineCost) : 0
+      let baselineAt = existing ? n(existing.baselineAt) : 0
+      let baselineInTotals = existing?.baselineInTotals === true
+      if (!existing && previous) {
+        if (previous.baselineInTotals) {
+          baseline = previous.tokens
+        } else if (session.fork_session_id || previous.forked) {
+          baseline = tokenAdd(previous.baseline, previous.tokens)
+        } else {
+          baseline = previous.tokens
+        }
+        baselineCost = previous.baselineInTotals
+          ? previous.cost
+          : previous.forked
+            ? previous.baselineCost + previous.cost
+            : previous.cost
+        baselineInTotals = true
+        baselineAt = previous.lastSeen
+      }
+      // OpenCode fork totals start at zero; the copied parent messages still
+      // need to be filtered out of daily and model history. The fork session
+      // was created when that history was copied, so its creation time is the
+      // boundary between copied messages and usage of its own.
+      if (!baselineAt && (session.fork_session_id || existing?.forkedFrom)) {
+        baselineAt = n(session.time_created) || n(existing?.firstSeen) || n(existing?.created)
+      }
+      // Older versions treated a fork's own cumulative tokens as inherited and
+      // subtracted them. OpenCode only counts post-fork usage, so drop that
+      // baseline once the real boundary is known.
+      if (session.fork_session_id && existing && !existing.baselineAt) {
+        baseline = zeroTokens()
+        baselineCost = 0
+      }
       const messageTotal = zeroTokens()
       const dayBuckets = {}
       const modelBuckets = {}
@@ -693,6 +880,9 @@ async function syncFromDatabase(options) {
       let lastModel
 
       for (const message of list) {
+        // Fork and move boundaries: older messages belong to the parent or to
+        // the source folder and are already in another ledger.
+        if (baselineAt && n(message.time_created) && message.time_created < baselineAt) continue
         const tokens = {
           input: n(message.input),
           output: n(message.output),
@@ -718,7 +908,7 @@ async function syncFromDatabase(options) {
         messageTotal.cacheRead += tokens.cacheRead
         messageTotal.cacheWrite += tokens.cacheWrite
         costTotal += cost
-        steps += 1
+        if (message.type === "assistant") steps += 1
         if (bucket !== "_unknown") lastModel = bucket
         if (message.time_created) {
           earliest = Math.min(earliest, message.time_created)
@@ -726,12 +916,15 @@ async function syncFromDatabase(options) {
         }
       }
 
-      const effective = existing?.forkedFrom ? tokenDelta(total, tokensFrom(existing.baseline)) : total
-      const baselineCost = existing?.forkedFrom ? n(existing.baselineCost) : 0
+      const effective = tokenDelta(total, baseline)
       const effectiveCost = Math.max(0, sessionCost - baselineCost)
+      // A moved session keeps its full cumulative total here (the source row
+      // is frozen), but only the post-move part is new daily/model usage.
+      const rowTokens = baselineInTotals ? total : effective
+      const rowCost = baselineInTotals ? sessionCost : effectiveCost
 
-      // Session totals include compaction/title/generate usage that never
-      // appears as an assistant message. Keep the difference visible rather
+      // Session totals include title generation and other auxiliary usage
+      // that never appears as a message. Keep the difference visible rather
       // than silently dropping it — but without a fabricated day.
       const residual = tokenDelta(effective, messageTotal)
       const residualCost = Math.max(0, effectiveCost - costTotal)
@@ -765,6 +958,7 @@ async function syncFromDatabase(options) {
           snapshotCost: 0,
           baseline: zeroTokens(),
           baselineCost: 0,
+          baselineInTotals: false,
           models: {},
           steps: 0,
           deleted: false,
@@ -780,8 +974,8 @@ async function syncFromDatabase(options) {
       row.updated = Math.max(n(session.time_updated), row.updated ?? 0)
       row.firstSeen = Math.min(row.firstSeen ?? Date.now(), n(session.time_created) || Date.now())
       row.lastSeen = Math.max(row.lastSeen ?? 0, n(session.time_updated) || 0)
-      row.tokens = effective
-      row.cost = effectiveCost
+      row.tokens = rowTokens
+      row.cost = rowCost
       row.snapshot = effective
       row.snapshotCost = effectiveCost
       row.accounted = effective
@@ -790,11 +984,14 @@ async function syncFromDatabase(options) {
       row.stepCost = effectiveCost
       row.auxTotal = zeroTokens()
       row.auxCost = 0
-      row.baseline = existing?.forkedFrom ? tokensFrom(existing.baseline) : zeroTokens()
+      row.baseline = baseline
       row.baselineCost = baselineCost
+      row.baselineInTotals = baselineInTotals
+      row.baselineAt = baselineAt || undefined
       row.steps = steps
       row.models = modelBuckets
-      row.deleted = existing?.deleted === true
+      row.deleted = false
+      row.movedTo = existing?.movedTo
       if (session.fork_session_id) row.forkedFrom = session.fork_session_id
       if (lastModel) row.currentModel = lastModel
       else if (session.model) {
@@ -816,22 +1013,46 @@ async function syncFromDatabase(options) {
         ledger.models[key].count += usage.count
       }
 
-      grand.input += effective.input
-      grand.output += effective.output
-      grand.reasoning += effective.reasoning
-      grand.cacheRead += effective.cacheRead
-      grand.cacheWrite += effective.cacheWrite
+      grand.input += rowTokens.input
+      grand.output += rowTokens.output
+      grand.reasoning += rowTokens.reasoning
+      grand.cacheRead += rowTokens.cacheRead
+      grand.cacheWrite += rowTokens.cacheWrite
       sessionCount += 1
       messageCount += steps
     }
 
     // Sessions the ledger remembers but the database no longer has (deleted).
-    // Keep their totals and put them in the unattributed model bucket.
+    // Keep their totals and mark the tombstone. Rows moved to another folder
+    // are not deletions: the destination ledger owns the live copy.
     for (const [id, row] of Object.entries(ledger.sessions)) {
       if (seen.has(id)) continue
-      if (!ledger.models._unattributed) ledger.models._unattributed = zeroUsage()
-      ledger.models._unattributed.tokens = tokenAdd(ledger.models._unattributed.tokens, tokensFrom(row.tokens))
-      ledger.models._unattributed.cost += n(row.cost)
+      if (row.movedTo) continue
+      row.deleted = true
+      const tokens = tokensFrom(row.tokens)
+      const cost = n(row.cost)
+      if (!tokenAny(tokens) && cost <= 0) continue
+      // Deleted messages are gone from the database, so sync cannot rebuild
+      // their history. Keep the model breakdown the ledger recorded and only
+      // put whatever it could not attribute into `_unattributed`.
+      const models = row.models && Object.keys(row.models).length > 0 ? row.models : {}
+      let attributed = zeroTokens()
+      let attributedCost = 0
+      for (const [key, usage] of Object.entries(models)) {
+        if (!ledger.models[key]) ledger.models[key] = zeroUsage()
+        ledger.models[key].tokens = tokenAdd(ledger.models[key].tokens, tokensFrom(usage.tokens))
+        ledger.models[key].cost += n(usage.cost)
+        ledger.models[key].count += n(usage.count)
+        attributed = tokenAdd(attributed, tokensFrom(usage.tokens))
+        attributedCost += n(usage.cost)
+      }
+      const missing = tokenDelta(tokens, attributed)
+      const missingCost = Math.max(0, cost - attributedCost)
+      if (tokenAny(missing) || missingCost > 0) {
+        if (!ledger.models._unattributed) ledger.models._unattributed = zeroUsage()
+        ledger.models._unattributed.tokens = tokenAdd(ledger.models._unattributed.tokens, missing)
+        ledger.models._unattributed.cost += missingCost
+      }
     }
 
     summarizeLedger(ledger)
@@ -840,11 +1061,8 @@ async function syncFromDatabase(options) {
 
   const first = earliest === Infinity ? "n/a" : new Date(earliest).toLocaleDateString(undefined, { month: "short", day: "numeric" })
   const last = latest ? new Date(latest).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "n/a"
-  let priceRow = "kept existing catalog"
-  try {
-    const result = await refreshPricingCache()
-    priceRow = `${result.count.toLocaleString("en-US")} models from models.dev`
-  } catch {}
+  // Prices are optional. Sync stays offline unless the user asks for `prices`.
+  const priceRow = "kept existing catalog · run tokensight prices to refresh"
   const paint = makePaint(options.color)
   const W = Math.min(112, Math.max(62, process.stdout.columns || 100))
   const line = "  " + paint.line("─".repeat(W - 2))
@@ -867,6 +1085,12 @@ async function syncFromDatabase(options) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
+  if (options.errors.length) {
+    for (const error of options.errors) process.stderr.write(`${error}\n`)
+    process.stderr.write(usage())
+    process.exitCode = 1
+    return
+  }
   if (options.help) {
     process.stdout.write(usage())
     return
@@ -878,6 +1102,11 @@ async function main() {
   }
 
   if (options.sync) {
+    if (options.since) {
+      process.stderr.write("tokensight sync imports all history; --since only applies to reports.\n")
+      process.exitCode = 1
+      return
+    }
     await syncFromDatabase(options)
     return
   }
@@ -944,8 +1173,7 @@ async function main() {
   if (options.days > 0) dayEntries = dayEntries.slice(0, options.days)
 
   const today = days[dayKey(Date.now())] ?? zeroUsage()
-  const weekKeys = []
-  for (let index = 0; index < 7; index++) weekKeys.push(dayKey(Date.now() - index * 86_400_000))
+  const weekKeys = recentDayKeys(7)
   const week = zeroUsage()
   let activeDays = 0
   for (const key of weekKeys) {
@@ -959,7 +1187,7 @@ async function main() {
   const todayValue = blended * tokenTotal(tokensFrom(today.tokens))
   const weekValue = blended * tokenTotal(week.tokens)
   const dayReport = Object.fromEntries(
-    Object.entries(days).map(([key, value]) => [
+    dayEntries.map(([key, value]) => [
       key,
       { ...value, value: blended * tokenTotal(tokensFrom(value.tokens)) },
     ]),
@@ -977,6 +1205,7 @@ async function main() {
         valuePricedShare: pricedShare,
         sessions: rows.length,
         steps,
+        count: steps,
         deletedSessions: deleted,
       },
       today: { tokens: tokensFrom(today.tokens), cost: n(today.cost), value: todayValue },
@@ -1013,7 +1242,9 @@ async function main() {
       "deleted",
     ]
     const escape = (value) => {
-      const text = String(value ?? "")
+      let text = String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+      // CSV quoting does not stop spreadsheets from evaluating formulas.
+      if (/^[=+\-@]/.test(text)) text = `'${text}`
       return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
     }
     const lines = [header.join(",")]
@@ -1269,7 +1500,7 @@ async function main() {
   let index = 0
   for (const row of shown) {
     index += 1
-    const title = row.title || row.id
+    const title = cleanText(row.title || row.id)
     const titleCell = pad(title + (row.deleted ? " †" : ""), titleWidth)
     out.push(
       `  ${paint.faint(padStart(String(index), 4) + " ")}${row.deleted ? paint.faint(titleCell) : titleCell}  ${paint.muted(

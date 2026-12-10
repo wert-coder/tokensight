@@ -38,6 +38,11 @@ type Row = {
   deleted?: boolean
   currentModel?: string
   models?: Record<string, Usage>
+  baseline?: Tokens
+  baselineCost?: number
+  baselineInTotals?: boolean
+  movedTo?: string
+  forkedFrom?: string
 }
 
 type Price = {
@@ -110,6 +115,16 @@ function tokenAdd(a: Tokens, b: Tokens): Tokens {
     reasoning: a.reasoning + b.reasoning,
     cacheRead: a.cacheRead + b.cacheRead,
     cacheWrite: a.cacheWrite + b.cacheWrite,
+  }
+}
+
+function tokenMax(a: Tokens, b: Tokens): Tokens {
+  return {
+    input: Math.max(a.input, b.input),
+    output: Math.max(a.output, b.output),
+    reasoning: Math.max(a.reasoning, b.reasoning),
+    cacheRead: Math.max(a.cacheRead, b.cacheRead),
+    cacheWrite: Math.max(a.cacheWrite, b.cacheWrite),
   }
 }
 
@@ -229,6 +244,16 @@ function modelsTokens(models?: Record<string, Usage>): number {
   return total
 }
 
+function combineModels(a?: Record<string, Usage>, b?: Record<string, Usage>): Record<string, Usage> {
+  const result: Record<string, Usage> = {}
+  for (const source of [a, b]) {
+    for (const [key, usage] of Object.entries(source ?? {})) {
+      usageAdd((result[key] ??= zeroUsage()), tokensFrom(usage?.tokens), n(usage?.cost), n(usage?.count))
+    }
+  }
+  return result
+}
+
 function modelValue(key: string, usage: Usage, pricing: Pricing, blended: number): number {
   const price = priceFor(key, pricing)
   if (price) return valueOf(tokensFrom(usage.tokens), price)
@@ -325,18 +350,27 @@ function mergeSessions(ledgers: Ledger[]): Map<string, Row> {
         deleted: raw.deleted === true,
         currentModel: raw.currentModel ? String(raw.currentModel) : undefined,
         models: raw.models && typeof raw.models === "object" ? (raw.models as Record<string, Usage>) : undefined,
+        baseline: tokensFrom(raw.baseline),
+        baselineCost: n(raw.baselineCost),
+        baselineInTotals: raw.baselineInTotals === true,
+        movedTo: raw.movedTo ? String(raw.movedTo) : undefined,
+        forkedFrom: raw.forkedFrom ? String(raw.forkedFrom) : undefined,
       }
       const current = rows.get(id)
       if (!current) {
         rows.set(id, next)
         continue
       }
-      // Same session can appear in two folder files after a move. Keep the
-      // largest counters, which avoids losing usage when one copy is stale.
+      // Same session can appear in two folder files after a move. Prefer the
+      // destination copy; the source copy is frozen and only kept as history.
+      const currentMoved = Boolean(current.movedTo)
+      const nextMoved = Boolean(next.movedTo)
+      const splitMove = currentMoved !== nextMoved
+      const base = currentMoved && !nextMoved ? next : current
       const merged: Row = {
-        ...current,
+        ...base,
         title: next.title || current.title,
-        directory: next.directory || current.directory,
+        directory: base.directory || current.directory || next.directory,
         updated: Math.max(current.updated, next.updated),
         tokens: {
           input: Math.max(current.tokens.input, next.tokens.input),
@@ -346,10 +380,25 @@ function mergeSessions(ledgers: Ledger[]): Map<string, Row> {
           cacheWrite: Math.max(current.tokens.cacheWrite, next.tokens.cacheWrite),
         },
         cost: Math.max(current.cost, next.cost),
-        steps: Math.max(current.steps, next.steps),
+        steps: splitMove ? current.steps + next.steps : Math.max(current.steps, next.steps),
         deleted: current.deleted && next.deleted,
         currentModel: next.currentModel || current.currentModel,
-        models: modelsTokens(next.models) >= modelsTokens(current.models) ? next.models : current.models,
+        models: splitMove
+          ? combineModels(current.models, next.models)
+          : modelsTokens(next.models) >= modelsTokens(current.models)
+            ? next.models
+            : current.models,
+        baseline: {
+          input: Math.max(current.baseline?.input ?? 0, next.baseline?.input ?? 0),
+          output: Math.max(current.baseline?.output ?? 0, next.baseline?.output ?? 0),
+          reasoning: Math.max(current.baseline?.reasoning ?? 0, next.baseline?.reasoning ?? 0),
+          cacheRead: Math.max(current.baseline?.cacheRead ?? 0, next.baseline?.cacheRead ?? 0),
+          cacheWrite: Math.max(current.baseline?.cacheWrite ?? 0, next.baseline?.cacheWrite ?? 0),
+        },
+        baselineCost: Math.max(current.baselineCost ?? 0, next.baselineCost ?? 0),
+        baselineInTotals: current.baselineInTotals === true || next.baselineInTotals === true,
+        movedTo: currentMoved && nextMoved ? current.movedTo : undefined,
+        forkedFrom: next.forkedFrom || current.forkedFrom,
       }
       rows.set(id, merged)
     }
@@ -382,7 +431,13 @@ function sumDays(days: Record<string, Usage>, keys: string[]): Usage {
 
 function lastKeys(count: number): string[] {
   const keys: string[] = []
-  for (let index = 0; index < count; index++) keys.push(dayKey(Date.now() - index * 86_400_000))
+  const noon = new Date()
+  noon.setHours(12, 0, 0, 0)
+  for (let index = 0; index < count; index++) {
+    const date = new Date(noon)
+    date.setDate(noon.getDate() - index)
+    keys.push(dayKey(date.getTime()))
+  }
   return keys
 }
 
@@ -404,42 +459,61 @@ async function collect(context: any): Promise<Report> {
     const existing = sessions.get(info.id)
     const liveTokens = tokensFrom(info.tokens)
     const liveCost = n(info.cost)
+    // OpenCode fork totals already exclude copied parent history. Older rows
+    // may still carry a nonzero inherited baseline; ignore it for forks. For
+    // moved sessions the baseline only separates days and models, so keep the
+    // full live cumulative total.
+    const fork = Boolean(existing?.forkedFrom)
+    const baseline = fork ? zeroTokens() : existing?.baseline ?? zeroTokens()
+    const baselineInTotals = existing?.baselineInTotals === true
+    const effectiveTokens = baselineInTotals ? liveTokens : tokenDelta(liveTokens, baseline)
+    const effectiveCost = baselineInTotals
+      ? liveCost
+      : Math.max(0, liveCost - (existing?.baselineCost ?? 0))
     const next: Row = {
       id: info.id,
       title: String(info.title ?? existing?.title ?? ""),
       directory: String(info.location?.directory ?? existing?.directory ?? ""),
       updated: n(info.time?.updated) || existing?.updated || Date.now(),
-      tokens: liveTokens,
-      cost: liveCost,
+      tokens: effectiveTokens,
+      cost: effectiveCost,
       steps: existing?.steps ?? 0,
       deleted: false,
       currentModel: info.model ? modelKey(info.model) : existing?.currentModel,
+      baseline,
+      baselineCost: existing?.baselineCost ?? 0,
+      baselineInTotals,
     }
     if (!existing) {
       sessions.set(info.id, next)
     } else {
+      const beforeTokens = existing.tokens
+      const beforeCost = existing.cost
       sessions.set(info.id, {
         ...existing,
         title: next.title || existing.title,
         directory: next.directory || existing.directory,
         updated: Math.max(existing.updated, next.updated),
         tokens: {
-          input: Math.max(existing.tokens.input, next.tokens.input),
-          output: Math.max(existing.tokens.output, next.tokens.output),
-          reasoning: Math.max(existing.tokens.reasoning, next.tokens.reasoning),
-          cacheRead: Math.max(existing.tokens.cacheRead, next.tokens.cacheRead),
-          cacheWrite: Math.max(existing.tokens.cacheWrite, next.tokens.cacheWrite),
+          input: Math.max(beforeTokens.input, effectiveTokens.input),
+          output: Math.max(beforeTokens.output, effectiveTokens.output),
+          reasoning: Math.max(beforeTokens.reasoning, effectiveTokens.reasoning),
+          cacheRead: Math.max(beforeTokens.cacheRead, effectiveTokens.cacheRead),
+          cacheWrite: Math.max(beforeTokens.cacheWrite, effectiveTokens.cacheWrite),
         },
-        cost: Math.max(existing.cost, next.cost),
+        cost: Math.max(beforeCost, effectiveCost),
         currentModel: next.currentModel || existing.currentModel,
+        baseline: tokenMax(baseline, next.baseline ?? zeroTokens()),
+        baselineCost: Math.max(existing.baselineCost ?? 0, next.baselineCost ?? 0),
+        baselineInTotals: existing.baselineInTotals === true || baselineInTotals,
       })
     }
 
     // Unflushed usage: add the difference to today's bucket and the model
     // bucket so the report stays useful between five-second flushes.
     const before = existing ? existing.tokens : zeroTokens()
-    const delta = tokenDelta(liveTokens, before)
-    const deltaCost = Math.max(0, liveCost - (existing ? existing.cost : 0))
+    const delta = tokenDelta(effectiveTokens, before)
+    const deltaCost = Math.max(0, effectiveCost - (existing ? existing.cost : 0))
     if (tokenTotal(delta) > 0 || deltaCost > 0) {
       const key = dayKey(Date.now())
       const entry = (days[key] ??= zeroUsage())
@@ -512,19 +586,23 @@ async function collect(context: any): Promise<Report> {
 function shortModel(key: string): string {
   if (key === "_unknown") return "unknown model"
   if (key === "_unattributed") return "unattributed history"
-  if (key.startsWith("_auxiliary/")) return `aux · ${key.slice("_auxiliary/".length)}`
+  if (key.startsWith("_auxiliary/")) return cleanText(`aux · ${key.slice("_auxiliary/".length)}`)
   const body = key.startsWith("opencode/") ? key.slice("opencode/".length) : key
   // Variants are effort levels of the same model. Group them in the report;
   // JSON and CSV keep the full key.
   const variant = body.indexOf("#")
-  return variant > 0 ? body.slice(0, variant) : body
+  return cleanText(variant > 0 ? body.slice(0, variant) : body)
+}
+
+function cleanText(value: unknown): string {
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
 }
 
 function folderName(directory: string): string {
   if (!directory) return "—"
   const clean = directory.length > 1 ? directory.replace(/\/+$/, "") : directory
   if (clean === homedir()) return "~"
-  return basename(clean) || clean
+  return cleanText(basename(clean) || clean)
 }
 
 function ago(ts: number): string {
@@ -824,7 +902,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
       <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
       <text fg={item.row.deleted ? faint : base} wrapMode="none" truncate={true}>
         {resize(
-          item.row.deleted ? `removed · ${item.row.title || item.row.id}` : item.row.title || item.row.id,
+          item.row.deleted ? `removed · ${cleanText(item.row.title || item.row.id)}` : cleanText(item.row.title || item.row.id),
           titleWidth,
         )}
       </text>
@@ -969,7 +1047,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
                 <b>CURRENT</b>
                 <span fg={muted}>
                   {contentWidth >= 64
-                    ? `  ${resize(report.currentTitle || report.current.title || report.current.id, Math.max(10, contentWidth - 34))}`
+                    ? `  ${resize(cleanText(report.currentTitle || report.current.title || report.current.id), Math.max(10, contentWidth - 34))}`
                     : ""}
                 </span>
               </text>

@@ -13,9 +13,8 @@
  */
 
 import { Plugin } from "@opencode/plugin"
-import { createHash } from "node:crypto"
-import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises"
-import { writeFileSync, readFileSync } from "node:fs"
+import { createHash, randomBytes } from "node:crypto"
+import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -60,6 +59,13 @@ type SessionRow = {
   steps: number
   deleted?: boolean
   forkedFrom?: string
+  movedTo?: string
+  /** When true, `tokens`/`cost` include the full session total, while
+   * `baseline` only keeps days and models from being counted twice after a
+   * folder move. Fork totals start at zero, so they use `baselineAt` alone. */
+  baselineInTotals?: boolean
+  /** First timestamp that belongs to this ledger after a fork or a move. */
+  baselineAt?: number
 }
 
 type Ledger = {
@@ -75,6 +81,7 @@ type Ledger = {
   totals: Usage & { sessions: number; deletedSessions: number; steps: number }
   seenEvents: string[]
   seenSteps: string[]
+  syncedAt?: number
 }
 
 type RecentRecord = {
@@ -212,8 +219,6 @@ function summarize(ledger: Ledger) {
 
 function createRow(info: any, directory: string, now: number): SessionRow {
   const forked = info?.fork ? true : false
-  const tokens = forked ? tokensFrom(info?.tokens) : zeroTokens()
-  const cost = forked ? n(info?.cost) : 0
   return {
     id: String(info?.id ?? info?.sessionID ?? ""),
     title: String(info?.title ?? ""),
@@ -234,13 +239,18 @@ function createRow(info: any, directory: string, now: number): SessionRow {
     auxCost: 0,
     snapshot: zeroTokens(),
     snapshotCost: 0,
-    baseline: tokens,
-    baselineCost: cost,
+    // OpenCode fork totals start at zero and exclude the copied parent
+    // history, so there is no inherited amount to subtract. The boundary
+    // still matters for filtering those copied messages out of daily history.
+    baseline: zeroTokens(),
+    baselineCost: 0,
     currentModel: info?.model ? modelKey(info.model) : undefined,
     models: {},
     steps: 0,
     deleted: false,
     forkedFrom: info?.fork?.sessionID,
+    baselineInTotals: false,
+    baselineAt: forked ? n(info?.time?.created) || now : undefined,
   }
 }
 
@@ -293,6 +303,10 @@ function applySnapshot(
   withDay = true,
 ) {
   const cumulative = tokensFrom(rawTokens)
+  // `baseline` is the part of the cumulative snapshot that another ledger
+  // already owns. Moved sessions keep the full cumulative total here because
+  // the source row is frozen, but only the part after the move belongs in this
+  // ledger's days and models.
   const effective = tokenDelta(cumulative, row.baseline)
   const effectiveCost = Math.max(0, n(rawCost) - row.baselineCost)
 
@@ -331,8 +345,73 @@ function applySnapshot(
     row.accountedCost = highCost
   }
 
-  row.tokens = tokenMax(row.tokens, high)
-  row.cost = Math.max(row.cost, highCost)
+  const highTotal = row.baselineInTotals ? tokenAdd(row.baseline, high) : high
+  const highTotalCost = row.baselineInTotals ? row.baselineCost + highCost : highCost
+  row.tokens = tokenMax(row.tokens, highTotal)
+  row.cost = Math.max(row.cost, highTotalCost)
+}
+
+/**
+ * Re-apply changes that happened in memory while `tokensight sync` rebuilt the
+ * ledger from OpenCode's database. Sync is authoritative for everything it saw,
+ * but events that landed after its snapshot only exist in memory. Only rows
+ * touched after the snapshot started are considered, and only the part where
+ * memory is ahead of the synced ledger is added back.
+ */
+function reconcileAfterSync(previous: Ledger, external: Ledger) {
+  const since = n(external.syncedAt)
+  const now = Date.now()
+  for (const [id, row] of Object.entries(previous.sessions)) {
+    if (n(row.lastSeen) <= since) continue
+    const target = external.sessions[id]
+    if (!target) {
+      // Created or first seen while the sync was running: it was not in the
+      // snapshot at all, so keep the whole row and restore its breakdown.
+      external.sessions[id] = row
+      const tokens = tokensFrom(row.tokens)
+      const cost = n(row.cost)
+      if (!tokenAny(tokens) && cost <= 0) continue
+      addUsage(external.days, dayKey(n(row.lastSeen) || now), tokens, cost, 0)
+      const models: Record<string, Usage> =
+        row.models && Object.keys(row.models).length > 0
+          ? row.models
+          : { _unattributed: { tokens, cost, count: 0 } }
+      for (const [key, usage] of Object.entries(models)) {
+        addUsage(external.models, key, tokensFrom(usage?.tokens), n(usage?.cost), 0)
+      }
+      continue
+    }
+
+    const tokenGap = tokenDelta(tokensFrom(row.tokens), tokensFrom(target.tokens))
+    const costGap = Math.max(0, n(row.cost) - n(target.cost))
+    if (tokenAny(tokenGap) || costGap > 0) {
+      addUsage(external.days, dayKey(n(row.lastSeen) || now), tokenGap, costGap, 0)
+      const hasModels = Boolean(row.models && Object.keys(row.models).length > 0)
+      const models: Record<string, Usage> = hasModels
+        ? (row.models as Record<string, Usage>)
+        : { _unattributed: { tokens: tokenGap, cost: costGap, count: 0 } }
+      for (const [key, usage] of Object.entries(models)) {
+        const known = target.models?.[key]
+        const partTokens = hasModels ? tokenDelta(tokensFrom(usage?.tokens), tokensFrom(known?.tokens)) : tokenGap
+        const partCost = hasModels ? Math.max(0, n(usage?.cost) - n(known?.cost)) : costGap
+        if (!tokenAny(partTokens) && partCost <= 0) continue
+        addUsage(external.models, key, partTokens, partCost, 0)
+        if (!target.models) target.models = {}
+        addUsage(target.models, key, partTokens, partCost, 0)
+      }
+      target.tokens = tokenAdd(tokensFrom(target.tokens), tokenGap)
+      target.cost = n(target.cost) + costGap
+    }
+    target.steps = Math.max(n(target.steps), n(row.steps))
+    target.lastSeen = Math.max(n(target.lastSeen), n(row.lastSeen))
+    target.updated = Math.max(n(target.updated), n(row.updated))
+    if (!target.forkedFrom && row.forkedFrom) target.forkedFrom = row.forkedFrom
+  }
+
+  // Events handled during the sync were marked in memory only.
+  external.seenEvents = [...new Set([...(external.seenEvents ?? []), ...(previous.seenEvents ?? [])])].slice(-MAX_SEEN)
+  external.seenSteps = [...new Set([...(external.seenSteps ?? []), ...(previous.seenSteps ?? [])])].slice(-MAX_SEEN)
+  summarize(external)
 }
 
 function addStep(
@@ -351,8 +430,10 @@ function addStep(
 
   const high = tokenMax(row.snapshot, tokenAdd(row.stepTotal, row.auxTotal))
   const highCost = Math.max(row.snapshotCost, row.stepCost + row.auxCost)
-  row.tokens = tokenMax(row.tokens, high)
-  row.cost = Math.max(row.cost, highCost)
+  const highTotal = row.baselineInTotals ? tokenAdd(row.baseline, high) : high
+  const highTotalCost = row.baselineInTotals ? row.baselineCost + highCost : highCost
+  row.tokens = tokenMax(row.tokens, highTotal)
+  row.cost = Math.max(row.cost, highTotalCost)
 }
 
 function addAux(
@@ -413,23 +494,38 @@ export default Plugin.define({
     let localLeader = false
     let stopped = false
     let dirty = false
+    let revision = 0
+    let flushChain: Promise<void> | undefined
+    let backfillComplete = false
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     let heartbeatTimer: ReturnType<typeof setInterval> | undefined
     let takeoverTimer: ReturnType<typeof setInterval> | undefined
+    let backfillTimer: ReturnType<typeof setTimeout> | undefined
 
     const log = (...args: unknown[]) => console.log("[tokensight]", ...args)
 
     async function ensureDir() {
-      await mkdir(dir, { recursive: true })
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await chmod(dir, 0o700).catch(() => {})
     }
 
     async function readLedgerFile(): Promise<Ledger | null> {
+      let text: string
       try {
-        const text = await readFile(filePath, "utf8")
+        text = await readFile(filePath, "utf8")
+      } catch {
+        return null
+      }
+      try {
         const parsed = JSON.parse(text) as Ledger
-        if (parsed?.version !== VERSION || !parsed.sessions) return null
+        if (parsed?.version !== VERSION || !parsed.sessions) throw new Error("unsupported ledger")
         return parsed
       } catch {
+        // Never silently replace a damaged ledger with an empty one. Keep the
+        // original next to it so the user (or a later fix) can recover it.
+        const backup = `${filePath}.corrupt-${Date.now()}`
+        await rename(filePath, backup).catch(() => {})
+        log("moved unreadable ledger to", backup)
         return null
       }
     }
@@ -444,20 +540,22 @@ export default Plugin.define({
       }
     }
 
-    async function writeLedgerFile(value: Ledger, sync = false) {
+    async function writeLedgerFile(value: Ledger) {
       await ensureDir()
       const json = JSON.stringify(value, null, 2)
-      if (sync) {
-        writeFileSync(filePath, json)
-        return
+      const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+      try {
+        await writeFile(tmp, json, { mode: 0o600 })
+        await rename(tmp, filePath)
+      } catch (error) {
+        await unlink(tmp).catch(() => {})
+        throw error
       }
-      const tmp = `${filePath}.${process.pid}.tmp`
-      await writeFile(tmp, json)
-      await rename(tmp, filePath)
     }
 
     function touch() {
       dirty = true
+      revision += 1
       if (flushTimer) return
       flushTimer = setTimeout(() => {
         flushTimer = undefined
@@ -465,14 +563,30 @@ export default Plugin.define({
       }, FLUSH_DELAY)
     }
 
-    async function flush() {
+    function flush(): Promise<void> | undefined {
       if (!leader || !ledger || !dirty || stopped) return
-      dirty = false
+      if (flushChain) return flushChain
+      flushChain = doFlush().finally(() => {
+        flushChain = undefined
+      })
+      return flushChain
+    }
+
+    async function doFlush() {
+      if (!leader || !ledger || !dirty || stopped) return
+      if (!backfillComplete && Object.keys(ledger.sessions).length === 0) return
+      if (!(await ownsLock())) {
+        demote("writer lock lost; this instance is no longer recording")
+        return
+      }
+
+      const startedAtRevision = revision
       // A CLI import may have rebuilt days/models on disk while this process
       // was running. Adopt that newer snapshot instead of overwriting it; the
       // next usage snapshot re-attributes anything that happened since.
       const external = await readLedgerFile()
       if (external?.syncedAt && external.syncedAt > (ledger.syncedAt ?? 0)) {
+        reconcileAfterSync(ledger, external)
         ledger = external
         recent.clear()
       }
@@ -480,21 +594,56 @@ export default Plugin.define({
       value.updatedAt = Date.now()
       for (const row of Object.values(value.sessions)) recentPrune(row, recent, value.updatedAt)
       summarize(value)
+
+      // Narrow the window where a sync could land between our read and write.
+      const latest = await readLedgerFile()
+      if (latest?.syncedAt && latest.syncedAt > (value.syncedAt ?? 0)) {
+        reconcileAfterSync(value, latest)
+        ledger = latest
+        recent.clear()
+        dirty = true
+        if (!flushTimer && !stopped) {
+          flushTimer = setTimeout(() => {
+            flushTimer = undefined
+            void flush()
+          }, FLUSH_DELAY)
+        }
+        return
+      }
+
+      // Last check before replacing the file: another process may have taken
+      // the lock while this flush was reading and merging.
+      if (!(await ownsLock())) {
+        demote("writer lock was taken over during a flush")
+        return
+      }
+
+      let written = true
       try {
         await ctx.storage.set(storageKey, value)
       } catch (error) {
+        written = false
         log("storage write failed", error)
       }
       try {
         await writeLedgerFile(value)
       } catch (error) {
+        written = false
         log("file write failed", error)
+      }
+      // Events handled while we were writing made the ledger dirty again.
+      if (written && revision === startedAtRevision) dirty = false
+      if (dirty && !stopped && !flushTimer) {
+        flushTimer = setTimeout(() => {
+          flushTimer = undefined
+          void flush()
+        }, FLUSH_DELAY)
       }
     }
 
     async function flushNow() {
       if (!leader || !ledger) return
-      dirty = true
+      touch()
       await flush()
     }
 
@@ -511,17 +660,84 @@ export default Plugin.define({
       return all
     }
 
+    async function siblingRows(): Promise<Map<string, any>> {
+      const result = new Map<string, any>()
+      let names: string[]
+      try {
+        names = await readdir(dir)
+      } catch {
+        return result
+      }
+      for (const name of names) {
+        if (!/^ledger-[0-9a-f]+\.json$/.test(name)) continue
+        const file = join(dir, name)
+        if (file === filePath) continue
+        let value: any
+        try {
+          value = JSON.parse(await readFile(file, "utf8"))
+        } catch {
+          continue
+        }
+        if (value?.version !== VERSION || !value.sessions) continue
+        // A row from the same folder under another file name is not a move.
+        if (normalizePath(String(value.location?.directory ?? "")) === directory) continue
+        for (const [id, row] of Object.entries<any>(value.sessions)) {
+          if (!row?.id) continue
+          if (!tokenAny(row.tokens) && n(row.cost) <= 0) continue
+          const previous = result.get(id)
+          if (!previous || n(row.lastSeen) > n(previous.lastSeen)) result.set(id, row)
+        }
+      }
+      return result
+    }
+
     async function backfill() {
       if (!ledger) return
       try {
         const infos = await listSessions()
         const now = Date.now()
-        for (const info of infos) upsertFromInfo(ledger, recent, info, directory, now, true)
+        const siblings = await siblingRows()
+        for (const info of infos) {
+          const id = String(info?.id ?? info?.sessionID ?? "")
+          const prior = id && !ledger.sessions[id] ? siblings.get(id) : undefined
+          if (!prior) {
+            upsertFromInfo(ledger, recent, info, directory, now, true)
+            continue
+          }
+          // This session moved here while no writer was active for this
+          // folder. The sibling ledger owns everything up to the move; only
+          // later usage belongs in this ledger's days and models.
+          const row = createRow(info, directory, now)
+          const forked = Boolean(row.forkedFrom || prior.forkedFrom)
+          if (prior.baselineInTotals) {
+            row.baseline = tokensFrom(prior.tokens)
+            row.baselineCost = n(prior.cost)
+          } else if (forked) {
+            // Older fork rows stored the amount already seen at first import
+            // as a baseline. Their true pre-move total is both parts.
+            row.baseline = tokenAdd(tokensFrom(prior.baseline), tokensFrom(prior.tokens))
+            row.baselineCost = n(prior.baselineCost) + n(prior.cost)
+          } else {
+            row.baseline = tokensFrom(prior.tokens)
+            row.baselineCost = n(prior.cost)
+          }
+          row.baselineInTotals = true
+          row.baselineAt = n(prior.lastSeen) || undefined
+          ledger.sessions[id] = row
+          applySnapshot(ledger, row, recent, info?.tokens, info?.cost, n(info?.time?.updated) || now, false)
+        }
         ledger.backfilledAt = Date.now()
         summarize(ledger)
+        backfillComplete = true
         touch()
       } catch (error) {
-        log("backfill failed", error)
+        log("backfill failed; keeping the ledger read-only until it succeeds", error)
+        if (!backfillTimer && !stopped) {
+          backfillTimer = setTimeout(() => {
+            backfillTimer = undefined
+            void backfill()
+          }, 60_000)
+        }
       }
     }
 
@@ -530,37 +746,97 @@ export default Plugin.define({
       if (g[globalKey] === instanceID) delete g[globalKey]
     }
 
-    async function acquireLock(): Promise<boolean> {
-      await ensureDir()
-      try {
-        const handle = await open(lockPath, "wx")
-        await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now(), id: instanceID }))
-        await handle.close()
-        return true
-      } catch {
-        // Another process may own the lock. Take over only if it is stale.
-        try {
-          const text = await readFile(lockPath, "utf8")
-          const info = JSON.parse(text)
-          if (Date.now() - n(info?.at) > LOCK_STALE) {
-            await unlink(lockPath).catch(() => {})
-            return await acquireLock()
-          }
-        } catch {
-          await unlink(lockPath).catch(() => {})
-          return await acquireLock()
-        }
-        return false
+    function demote(reason: string) {
+      if (!leader) return
+      leader = false
+      ledger = null
+      recent.clear()
+      dirty = false
+      if (heartbeatTimer) clearInterval(heartbeatTimer)
+      heartbeatTimer = undefined
+      releaseGlobalLeader()
+      log(reason)
+      if (!stopped) {
+        setTimeout(() => {
+          if (!stopped && !leader) void becomeLeader()
+        }, 5_000)
       }
     }
 
-    async function heartbeat() {
+    async function lockOwner(): Promise<string | undefined> {
       try {
-        const text = await readFile(lockPath, "utf8")
-        const info = JSON.parse(text)
-        if (info?.id !== instanceID) return
-        await writeFile(lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), id: instanceID }))
-      } catch {}
+        const info = JSON.parse(await readFile(lockPath, "utf8"))
+        return typeof info?.id === "string" ? info.id : undefined
+      } catch {
+        return undefined
+      }
+    }
+
+    async function ownsLock(): Promise<boolean> {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const owner = await lockOwner()
+        if (owner === instanceID) return true
+        if (owner !== undefined) return false
+        // The lock may be between `open` and its first write. Give the new
+        // owner a moment before deciding that it disappeared.
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      return false
+    }
+
+    async function acquireLock(): Promise<boolean> {
+      await ensureDir()
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const handle = await open(lockPath, "wx", 0o600)
+          await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now(), id: instanceID }))
+          await handle.close()
+          return true
+        } catch (error) {
+          if ((error as any)?.code !== "EEXIST") return false
+        }
+        // Another process may own the lock. Take over only if it is stale.
+        try {
+          const info = JSON.parse(await readFile(lockPath, "utf8"))
+          if (Date.now() - n(info?.at) > LOCK_STALE) {
+            await unlink(lockPath).catch(() => {})
+            continue
+          }
+          return false
+        } catch {
+          // A lock file that was just created may not have its content yet.
+          const info = await stat(lockPath).catch(() => undefined)
+          if (!info || Date.now() - info.mtimeMs > 5_000) {
+            await unlink(lockPath).catch(() => {})
+            continue
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+      }
+      return false
+    }
+
+    async function heartbeat() {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const text = await readFile(lockPath, "utf8")
+          const info = JSON.parse(text)
+          if (info?.id !== instanceID) {
+            demote("writer lock was taken over; stopping this writer")
+            return
+          }
+          await writeFile(
+            lockPath,
+            JSON.stringify({ pid: process.pid, at: Date.now(), id: instanceID }),
+            { mode: 0o600 },
+          )
+          return
+        } catch {
+          // Do not recreate a lock that another writer may have taken over.
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+      }
+      demote("writer lock disappeared; stopping this writer")
     }
 
     async function releaseLock() {
@@ -598,12 +874,16 @@ export default Plugin.define({
       }
       ledger = loaded
       leader = true
+      // A loaded ledger with rows is safe to flush even if the API backfill
+      // fails. An empty ledger waits for a successful backfill so a transient
+      // API error cannot turn a populated ledger into an empty one.
+      backfillComplete = Object.keys(loaded.sessions).length > 0
       log("writer active", directory)
 
       heartbeatTimer = setInterval(() => void heartbeat(), LOCK_HEARTBEAT)
       await backfill()
       // Catch anything that happened during the backfill.
-      touch()
+      if (backfillComplete) touch()
     }
 
     // Only one plugin instance in this process may act as the local leader.
@@ -657,7 +937,9 @@ export default Plugin.define({
         if (!info) return undefined
         const infoDir = normalizePath(String(info?.location?.directory ?? directory))
         if (infoDir !== directory) return undefined
-        upsertFromInfo(ledger, recent, info, directory, Date.now())
+        // A session that predates the plugin has no trustworthy timestamp for
+        // its lifetime. Keep it in totals/models, not in today's bucket.
+        upsertFromInfo(ledger, recent, info, directory, Date.now(), true)
         return ledger.sessions[sessionID]
       } catch {
         return undefined
@@ -665,17 +947,25 @@ export default Plugin.define({
     }
 
     function seenEvent(ledgerValue: Ledger, key: string): boolean {
-      if (ledgerValue.seenEvents.includes(key)) return true
+      return ledgerValue.seenEvents.includes(key)
+    }
+
+    function markEvent(ledgerValue: Ledger, key: string) {
       ledgerValue.seenEvents.push(key)
       if (ledgerValue.seenEvents.length > MAX_SEEN) ledgerValue.seenEvents.splice(0, ledgerValue.seenEvents.length - MAX_SEEN)
-      return false
     }
 
     function seenStep(ledgerValue: Ledger, key: string): boolean {
-      if (ledgerValue.seenSteps.includes(key)) return true
+      return ledgerValue.seenSteps.includes(key)
+    }
+
+    function markStep(ledgerValue: Ledger, key: string) {
       ledgerValue.seenSteps.push(key)
       if (ledgerValue.seenSteps.length > MAX_SEEN) ledgerValue.seenSteps.splice(0, ledgerValue.seenSteps.length - MAX_SEEN)
-      return false
+    }
+
+    function eventKey(kind: string, event: any, sessionID: string): string {
+      return `${kind}:${event.id ?? `${sessionID}:${event.created ?? ""}`}`
     }
 
     const modelByMessage = new Map<string, string>()
@@ -685,14 +975,18 @@ export default Plugin.define({
       const data = event?.data ?? {}
       const sessionID: string | undefined = data.sessionID ?? data.id
       if (!sessionID) return
-      if (!isMine(sessionID, event)) return
+      // A move is addressed to the destination folder, but the source ledger
+      // must see it too so its copy of the session stops recording. Handle
+      // moves before the folder ownership check.
+      if (event.type !== "session.moved" && !isMine(sessionID, event)) return
 
       const now = Date.now()
       let row = ledger.sessions[sessionID]
 
       switch (event.type) {
         case "session.created": {
-          if (seenEvent(ledger, `created:${event.id}`)) return
+          const key = eventKey("created", event, sessionID)
+          if (seenEvent(ledger, key)) return
           const eventDir = String(data?.location?.directory ?? event?.location?.directory ?? directory)
           if (normalizePath(eventDir) !== directory) return
           row = ledger.sessions[sessionID]
@@ -713,41 +1007,43 @@ export default Plugin.define({
           }
           if (data.title) row.title = String(data.title)
           row.lastSeen = now
+          markEvent(ledger, key)
           touch()
           return
         }
 
         case "session.forked": {
-          if (seenEvent(ledger, `forked:${event.id}`)) return
+          const key = eventKey("forked", event, sessionID)
+          if (seenEvent(ledger, key)) return
           row = await resolveRow(sessionID, event)
-          if (!row) return
-          try {
-            const result: any = await ctx.session.get({ sessionID })
-            const info = result?.data ?? result
-            const cumulative = tokensFrom(info?.tokens)
-            row.baseline = tokenMax(row.baseline, cumulative)
-            row.baselineCost = Math.max(row.baselineCost, n(info?.cost))
-            row.snapshot = zeroTokens()
-            row.snapshotCost = 0
-            row.accounted = zeroTokens()
-            row.accountedCost = 0
-            row.stepTotal = zeroTokens()
-            row.stepCost = 0
-            row.auxTotal = zeroTokens()
-            row.auxCost = 0
-            row.tokens = zeroTokens()
-            row.cost = 0
-            row.forkedFrom = data.parentID
-            recent.delete(sessionID)
-            touch()
-          } catch {}
+          if (!row || seenEvent(ledger, key)) return
+          markEvent(ledger, key)
+          row.forkedFrom = data.parentID
+          row.baseline = zeroTokens()
+          row.baselineCost = 0
+          row.baselineInTotals = false
+          row.snapshot = zeroTokens()
+          row.snapshotCost = 0
+          row.accounted = zeroTokens()
+          row.accountedCost = 0
+          row.stepTotal = zeroTokens()
+          row.stepCost = 0
+          row.auxTotal = zeroTokens()
+          row.auxCost = 0
+          row.tokens = zeroTokens()
+          row.cost = 0
+          row.baselineAt = n(event.created) || now
+          recent.delete(sessionID)
+          touch()
           return
         }
 
         case "session.renamed": {
-          if (seenEvent(ledger, `renamed:${event.id}`)) return
+          const key = eventKey("renamed", event, sessionID)
+          if (seenEvent(ledger, key)) return
           row = await resolveRow(sessionID, event)
-          if (!row) return
+          if (!row || seenEvent(ledger, key)) return
+          markEvent(ledger, key)
           row.title = String(data.title ?? row.title)
           row.lastSeen = now
           touch()
@@ -755,43 +1051,57 @@ export default Plugin.define({
         }
 
         case "session.model.selected": {
-          if (seenEvent(ledger, `model:${event.id}`)) return
+          const key = eventKey("model", event, sessionID)
+          if (seenEvent(ledger, key)) return
           row = await resolveRow(sessionID, event)
-          if (!row) return
+          if (!row || seenEvent(ledger, key)) return
+          markEvent(ledger, key)
           row.currentModel = modelKey(data.model)
           touch()
           return
         }
 
         case "session.step.started": {
-          if (seenEvent(ledger, `started:${event.id}`)) return
+          const key = eventKey("started", event, sessionID)
+          if (seenEvent(ledger, key)) return
           row = await resolveRow(sessionID, event)
-          if (!row) return
-          const key = data.assistantMessageID
-          if (key && data.model) modelByMessage.set(key, modelKey(data.model))
+          if (!row || seenEvent(ledger, key)) return
+          markEvent(ledger, key)
+          const message = data.assistantMessageID
+          if (message && data.model) {
+            modelByMessage.set(message, modelKey(data.model))
+            if (modelByMessage.size > 5_000) {
+              const oldest = modelByMessage.keys().next().value
+              if (oldest) modelByMessage.delete(oldest)
+            }
+          }
           row.currentModel = data.model ? modelKey(data.model) : row.currentModel
           row.lastSeen = now
           return
         }
 
         case "session.step.ended": {
-          const key = `ended:${data.assistantMessageID ?? event.id}`
+          const key = `ended:${data.assistantMessageID ?? event.id ?? `${sessionID}:${event.created ?? ""}`}`
           if (seenStep(ledger, key)) return
           row = await resolveRow(sessionID, event)
-          if (!row) return
+          if (!row || seenStep(ledger, key)) return
+          markStep(ledger, key)
           const tokens = tokensFrom(data.tokens)
           const cost = n(data.cost)
           const model = (data.assistantMessageID && modelByMessage.get(data.assistantMessageID)) || row.currentModel || "_unknown"
           addStep(ledger, row, recent, tokens, cost, n(event.created) || now, model)
+          if (data.assistantMessageID) modelByMessage.delete(data.assistantMessageID)
           row.lastSeen = now
           touch()
           return
         }
 
         case "session.usage.recorded": {
-          if (seenEvent(ledger, `recorded:${event.id ?? `${sessionID}:${event.created}`}`)) return
+          const key = eventKey("recorded", event, sessionID)
+          if (seenEvent(ledger, key)) return
           row = await resolveRow(sessionID, event)
-          if (!row) return
+          if (!row || seenEvent(ledger, key)) return
+          markEvent(ledger, key)
           addAux(row, recent, tokensFrom(data.tokens), n(data.cost), n(event.created) || now, data.source)
           row.lastSeen = now
           touch()
@@ -809,21 +1119,77 @@ export default Plugin.define({
         }
 
         case "session.moved": {
-          if (seenEvent(ledger, `moved:${event.id}`)) return
-          row = await resolveRow(sessionID, event)
-          if (!row) return
-          const newDir = data?.location?.directory
-          if (newDir) row.directory = String(newDir)
-          if (data.projectID) row.projectID = data.projectID
+          const newDirRaw = data?.location?.directory ?? event?.location?.directory
+          if (!newDirRaw) return
+          const newDir = normalizePath(String(newDirRaw))
+
+          if (newDir !== directory) {
+            // This ledger owns the pre-move history. Freeze its copy and point
+            // it at the destination so later usage snapshots are ignored.
+            const row = ledger.sessions[sessionID]
+            if (!row) return
+            row.movedTo = newDir
+            row.directory = newDir
+            row.lastSeen = now
+            touch()
+            return
+          }
+
+          const key = eventKey("moved", event, sessionID)
+          if (seenEvent(ledger, key)) return
+          let info: any
+          try {
+            const result: any = await ctx.session.get({ sessionID })
+            info = result?.data ?? result
+          } catch {}
+          if (seenEvent(ledger, key)) return
+          let row = ledger.sessions[sessionID]
+          const fresh = !row
+          if (!row) {
+            if (!info) return
+            const infoDir = normalizePath(String(info?.location?.directory ?? directory))
+            if (infoDir !== directory) return
+            row = createRow(info, directory, now)
+            ledger.sessions[sessionID] = row
+          }
+          markEvent(ledger, key)
+
+          // The cumulative total now includes usage from the old folder. Keep
+          // it for all-time, but make everything at or below it the baseline so
+          // only post-move usage lands in this folder's days/models.
+          const cumulative = tokensFrom(info?.tokens)
+          row.baseline = tokenMax(row.baseline, cumulative)
+          row.baselineCost = Math.max(row.baselineCost, n(info?.cost))
+          row.baselineInTotals = true
+          row.baselineAt = n(event.created) || now
+          if (fresh) {
+            row.snapshot = zeroTokens()
+            row.snapshotCost = 0
+            row.accounted = zeroTokens()
+            row.accountedCost = 0
+            row.stepTotal = zeroTokens()
+            row.stepCost = 0
+            row.auxTotal = zeroTokens()
+            row.auxCost = 0
+            row.tokens = zeroTokens()
+            row.cost = 0
+          }
+          if (info) {
+            row.title = String(info.title ?? row.title)
+            row.directory = directory
+            applySnapshot(ledger, row, recent, info.tokens, info.cost, n(event.created) || now)
+          }
           row.lastSeen = now
           touch()
           return
         }
 
         case "session.deleted": {
-          if (seenEvent(ledger, `deleted:${event.id}`)) return
+          const key = eventKey("deleted", event, sessionID)
+          if (seenEvent(ledger, key)) return
           row = await resolveRow(sessionID, event)
-          if (!row) return
+          if (!row || seenEvent(ledger, key)) return
+          markEvent(ledger, key)
           row.deleted = true
           row.lastSeen = now
           touch()
@@ -864,29 +1230,35 @@ export default Plugin.define({
     // and CLI can then show an empty ledger instead of failing.
     await ensureDir().catch(() => {})
 
-    return () => {
+    return async () => {
       stopped = true
       controller.abort()
       if (flushTimer) clearTimeout(flushTimer)
       if (heartbeatTimer) clearInterval(heartbeatTimer)
       if (takeoverTimer) clearInterval(takeoverTimer)
-      if (leader && ledger) {
+      if (backfillTimer) clearTimeout(backfillTimer)
+      if (flushChain) await flushChain.catch(() => {})
+      if (leader && ledger && (await ownsLock())) {
         let external: Ledger | null = null
         try {
-          external = JSON.parse(readFileSync(filePath, "utf8")) as Ledger
+          external = JSON.parse(await readFile(filePath, "utf8")) as Ledger
         } catch {}
         const newer = external?.syncedAt && external.syncedAt > (ledger.syncedAt ?? 0)
-        if (!newer) {
-          try {
-            ledger.updatedAt = Date.now()
-            summarize(ledger)
-            writeFileSync(filePath, JSON.stringify(ledger, null, 2))
-          } catch {}
-          void ctx.storage.set(storageKey, ledger).catch(() => {})
+        if (newer && external) {
+          reconcileAfterSync(ledger, external)
+          ledger = external
         }
-        void releaseLock()
+        try {
+          ledger.updatedAt = Date.now()
+          summarize(ledger)
+          await writeLedgerFile(ledger)
+        } catch {}
+        void ctx.storage.set(storageKey, ledger).catch(() => {})
+        await releaseLock()
       }
       releaseGlobalLeader()
     }
   },
 })
+
+export { reconcileAfterSync }

@@ -12,11 +12,16 @@ mkdir -p "$CONFIG/plugins" "$BIN"
 if [ "$ROOT" != "$PLUGIN" ]; then
   mkdir -p "$PLUGIN"
   cp "$ROOT/index.ts" "$ROOT/tui.tsx" "$ROOT/pricing.json" "$PLUGIN/"
+  rm -rf "$PLUGIN/bin"
+  cp -R "$ROOT/bin" "$PLUGIN/bin"
+  CLI_ROOT="$PLUGIN"
+else
+  CLI_ROOT="$ROOT"
 fi
 
-chmod +x "$ROOT/bin/tokensight" "$ROOT/bin/opencode-tokens"
-ln -sfn "$ROOT/bin/tokensight" "$BIN/tokensight"
-ln -sfn "$ROOT/bin/opencode-tokens" "$BIN/opencode-tokens"
+chmod +x "$CLI_ROOT/bin/tokensight" "$CLI_ROOT/bin/opencode-tokens"
+ln -sfn "$CLI_ROOT/bin/tokensight" "$BIN/tokensight"
+ln -sfn "$CLI_ROOT/bin/opencode-tokens" "$BIN/opencode-tokens"
 
 echo "Installed Tokensight."
 echo "  plugin: $PLUGIN"

@@ -11,6 +11,10 @@ fi
 
 node --check bin/tokensight
 sh -n bin/opencode-tokens
+bun build index.ts \
+  --target=node \
+  --external '@opencode/plugin' \
+  --outfile="${TMPDIR:-/tmp}/tokensight-index-check.js"
 bun build tui.tsx \
   --target=node \
   --jsx-runtime=classic \

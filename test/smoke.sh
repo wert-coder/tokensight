@@ -2,7 +2,7 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
-TMP="${TMPDIR:-/tmp}/tokensight-test-$$"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/tokensight-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/data/opencode/token-ledger"
@@ -36,5 +36,7 @@ grep -q 'TOKENSIGHT' "$TMP/report.txt"
 grep -q 'VALUE' "$TMP/report.txt"
 grep -q 'published list prices' "$TMP/report.txt"
 grep -q 'Demo session' "$TMP/report.txt"
+
+node "$ROOT/test/sync.test.js"
 
 echo "smoke tests passed"

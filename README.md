@@ -11,7 +11,7 @@ Every session, every project, even after compaction or a restart.
 [![checks](https://github.com/wert-coder/tokensight/actions/workflows/ci.yml/badge.svg)](https://github.com/wert-coder/tokensight/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/wert-coder/tokensight?color=D97757&label=release)](https://github.com/wert-coder/tokensight/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-78855F.svg)](LICENSE)
-[![Node.js 22+](https://img.shields.io/badge/node-22%2B-78855F.svg)](https://nodejs.org/)
+[![Node.js 22.13+](https://img.shields.io/badge/node-22.13%2B-78855F.svg)](https://nodejs.org/)
 [![OpenCode plugin](https://img.shields.io/badge/opencode-plugin-D97757.svg)](https://opencode.ai/)
 
 </div>
@@ -47,7 +47,7 @@ Restart OpenCode once, then run `/tokens`. If you linked the CLI, `tokensight`
 shows the same report in a terminal.
 
 Already have OpenCode history? Run `tokensight sync` once to import it. That
-command needs Node.js 22 or newer; the TUI does not.
+command needs Node.js 22.13 or newer; the TUI does not.
 
 If `tokensight` isn't found, add `~/.local/bin` to your `PATH`.
 
@@ -131,14 +131,16 @@ session it opens as the largest dialog instead.
 | `tokensight prices` | Refresh the list-price catalog |
 
 `--json` includes totals, days, models, sessions, spent, and list value for
-each level. `--csv` adds a `value` column.
+each level. `--csv` adds a `value` column. With `--location` or `--since`,
+session totals are filtered while the activity and model breakdowns stay
+global; the text report labels them accordingly.
 
 ## Install details
 
 ### Requirements
 
 - OpenCode with plugin support
-- Node.js 22+ for `tokensight sync`
+- Node.js 22.13+ for `tokensight sync`
 - Bun only for development checks
 
 The plugin runs inside OpenCode's Bun runtime and uses no external packages.
@@ -165,8 +167,8 @@ Everything stays on your machine:
 `$XDG_DATA_HOME`, `$XDG_CONFIG_HOME`, and `$XDG_BIN_HOME` are respected.
 
 Tokensight does not send your prompts, code, ledger, or session titles
-anywhere. The only network request is the optional price refresh, which
-downloads the public models.dev catalog.
+anywhere. `sync` is fully offline. The only network request is the optional
+`tokensight prices` refresh, which downloads the public models.dev catalog.
 
 ## FAQ
 
@@ -177,7 +179,8 @@ report directly in the TUI.
 the same tokens would cost at list prices.
 
 **Does deleting a session lose its history?** No. Its totals stay in the ledger
-as a tombstone, so all-time numbers do not shrink.
+as a tombstone, so all-time numbers do not shrink. `tokensight sync` also marks
+sessions that vanished from OpenCode's database as tombstones.
 
 **Can I move the ledger?** Set `XDG_DATA_HOME` before starting OpenCode and the
 CLI. The ledger lives under `<XDG_DATA_HOME>/opencode/token-ledger/`.
@@ -190,6 +193,9 @@ CLI. The ledger lives under `<XDG_DATA_HOME>/opencode/token-ledger/`.
   to fill in earlier history.
 - `sync` reads OpenCode's internal database schema. If that changes upstream,
   live recording still works; only `sync` would need an update.
+- Deleted sessions keep their all-time totals and model breakdown, but
+  OpenCode removes their messages, so `sync` cannot rebuild their per-day
+  history.
 
 ## Under the hood
 
@@ -213,15 +219,18 @@ Tokensight is two plugins plus a CLI:
   project instances cannot double-count the same event.
 - Totals are persisted in OpenCode plugin storage and in readable JSON files
   under `~/.local/share/opencode/token-ledger/`.
-- Deleted sessions are kept as tombstones. Forked sessions keep a baseline so
-  inherited tokens are not counted twice.
+- Deleted sessions are kept as tombstones, including their model breakdown.
+  Forked sessions use their creation boundary so copied parent history is not
+  counted twice. Moved sessions freeze the old folder copy and continue in the
+  destination ledger without double-counting days.
 - At startup the plugin imports existing session totals. Those have no
-  trustworthy day, so run `tokensight sync` for true historical days.
+  trustworthy day, so run `tokensight sync` for true historical days. Sync uses
+  assistant and compaction messages, so context compaction is dated too.
 - When several providers publish the same model, Tokensight prefers OpenCode,
   then OpenCode Go, then the model vendor and other listed providers.
-- Unpriced tokens use a blended rate from priced models. Per-day values use the
-  session's blended rate; per-session and all-time values use the exact model
-  mix.
+- Unpriced tokens use a blended rate from priced models. Per-day values use one
+  global blended rate across priced models; per-session and all-time values use
+  the exact model mix where it is known.
 
 </details>
 

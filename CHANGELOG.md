@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.4.2 — 2026-12-10
+
+- Fixed database sync double-counting moved sessions: the old ledger copy is
+  frozen and the destination continues from a cumulative baseline.
+- Fixed forked sessions losing their own usage: OpenCode fork totals exclude
+  copied parent history, so the old inherited-token baseline subtracted real
+  usage. Fork creation times now only filter copied messages out of daily and
+  model history, and sync repairs baselines recorded by older versions.
+- `tokensight sync` now includes compaction messages in daily and model
+  history instead of leaving tens of millions of tokens in `unattributed`.
+- `tokensight sync` needs Node.js 22.13+ (the first release where
+  `node:sqlite` works without a flag), and its error message says so.
+- `tokensight sync` now marks sessions missing from OpenCode's database as
+  tombstones, keeping their totals and model breakdown, while leaving moved
+  sessions alone.
+- Sync is fully offline again; `tokensight prices` is the only network request.
+- A sync that lands while OpenCode is recording no longer drops the events seen
+  during the import: the plugin merges them back into the rebuilt ledger and
+  does the same on shutdown.
+- Writes are atomic and private (`0700` folders, `0600` files), concurrent
+  flushes are serialized, and a damaged ledger is quarantined instead of being
+  replaced by an empty one.
+- The writer rechecks lock ownership before flushing, so a stale leader cannot
+  overwrite a newer writer. The heartbeat no longer recreates a lock that
+  another process took over.
+- Usage events are marked as handled only after their updates succeed, so a
+  transient session API failure no longer silently drops a step.
+- CSV exports neutralize spreadsheet formulas, and terminal output strips
+  control characters from titles and paths.
+- Fixed JSON `--since` filtering, populated the JSON `count`, rejected invalid
+  dates and unknown options with a nonzero exit, and fixed DST-safe week and
+  yesterday calculations.
+- Price lookup now understands provider-qualified model IDs.
+- The installer copies the CLI into the plugin directory and links to that copy,
+  so it survives deleting the clone.
+- CI now bundles `index.ts` as well as the TUI.
+- Added regression coverage for sync, compaction, tombstones, moved rows, fork
+  baselines, JSON filters, invalid arguments, CSV injection, and control
+  characters.
+
 ## 0.4.1 — 2026-12-10
 
 - Replaced the cramped four-row block digits in the Today and Last 7 Days cards
