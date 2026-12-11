@@ -362,7 +362,9 @@ function reconcileAfterSync(previous: Ledger, external: Ledger) {
   const since = n(external.syncedAt)
   const now = Date.now()
   for (const [id, row] of Object.entries(previous.sessions)) {
-    if (n(row.lastSeen) <= since) continue
+    // Strictly older: a row touched at the exact start millisecond may still
+    // have landed after the database snapshot was read.
+    if (n(row.lastSeen) < since) continue
     const target = external.sessions[id]
     if (!target) {
       // Created or first seen while the sync was running: it was not in the
@@ -406,6 +408,14 @@ function reconcileAfterSync(previous: Ledger, external: Ledger) {
     target.lastSeen = Math.max(n(target.lastSeen), n(row.lastSeen))
     target.updated = Math.max(n(target.updated), n(row.updated))
     if (!target.forkedFrom && row.forkedFrom) target.forkedFrom = row.forkedFrom
+  }
+
+  // Steps counted live must not shrink when a sync rebuilds the day buckets
+  // from messages. Keep the higher count per day, which covers steps that
+  // ended after the database snapshot and days whose messages are already gone.
+  for (const [key, usage] of Object.entries(previous.days ?? {})) {
+    const gap = n(usage?.count) - n(external.days[key]?.count)
+    if (gap > 0) addUsage(external.days, key, zeroTokens(), 0, gap)
   }
 
   // Events handled during the sync were marked in memory only.
@@ -1157,6 +1167,9 @@ export default Plugin.define({
             row = createRow(info, directory, now)
             ledger.sessions[sessionID] = row
           }
+          // This ledger is the destination now. Drop a stale marker from an
+          // earlier move so the row is treated as live again.
+          row.movedTo = undefined
           markEvent(ledger, key)
 
           // The cumulative total now includes usage from the old folder. Keep

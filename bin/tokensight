@@ -708,6 +708,11 @@ async function syncFromDatabase(options) {
     return
   }
 
+  // Anything the plugin records after this instant is newer than the database
+  // snapshot below. Using the start time (not the end of the import) keeps the
+  // reconcile window from dropping events that land while the queries run.
+  const syncStartedAt = Date.now()
+
   const db = new DatabaseSync(dbFile, { readOnly: true })
   const sessions = db
     .prepare(
@@ -761,6 +766,31 @@ async function syncFromDatabase(options) {
       byDirectory.set(session.directory, list)
     }
     list.push(session)
+  }
+
+  // Put one message into its day and model buckets. Returns the usage it added
+  // so callers can also build session totals from the same numbers.
+  const bucketMessage = (message, dayBuckets, modelBuckets) => {
+    const tokens = {
+      input: n(message.input),
+      output: n(message.output),
+      reasoning: n(message.reasoning),
+      cacheRead: n(message.cache_read),
+      cacheWrite: n(message.cache_write),
+    }
+    const cost = n(message.cost)
+    if (!tokenAny(tokens) && cost <= 0) return undefined
+    const key = dayKey(n(message.time_created) || Date.now())
+    const bucket = modelKey({ providerID: message.provider_id, id: message.model_id, variant: message.variant })
+    if (!dayBuckets[key]) dayBuckets[key] = zeroUsage()
+    dayBuckets[key].tokens = tokenAdd(dayBuckets[key].tokens, tokens)
+    dayBuckets[key].cost += cost
+    dayBuckets[key].count += 1
+    if (!modelBuckets[bucket]) modelBuckets[bucket] = zeroUsage()
+    modelBuckets[bucket].tokens = tokenAdd(modelBuckets[bucket].tokens, tokens)
+    modelBuckets[bucket].cost += cost
+    modelBuckets[bucket].count += 1
+    return { tokens, cost, bucket }
   }
 
   // Repair rows that were moved before this version of the plugin learned to
@@ -824,7 +854,7 @@ async function syncFromDatabase(options) {
     ledger.days = {}
     ledger.models = {}
     ledger.daysVersion = 3
-    ledger.syncedAt = Date.now()
+    ledger.syncedAt = Math.max(syncStartedAt, n(ledger.syncedAt) + 1)
     ledger.updatedAt = Date.now()
     if (!ledger.backfilledAt) ledger.backfilledAt = Date.now()
     ledger.location = { ...ledger.location, directory, key: hashDirectory(directory) }
@@ -883,25 +913,9 @@ async function syncFromDatabase(options) {
         // Fork and move boundaries: older messages belong to the parent or to
         // the source folder and are already in another ledger.
         if (baselineAt && n(message.time_created) && message.time_created < baselineAt) continue
-        const tokens = {
-          input: n(message.input),
-          output: n(message.output),
-          reasoning: n(message.reasoning),
-          cacheRead: n(message.cache_read),
-          cacheWrite: n(message.cache_write),
-        }
-        if (!tokenAny(tokens) && n(message.cost) <= 0) continue
-        const cost = n(message.cost)
-        const key = dayKey(n(message.time_created) || Date.now())
-        const bucket = modelKey({ providerID: message.provider_id, id: message.model_id, variant: message.variant })
-        if (!dayBuckets[key]) dayBuckets[key] = zeroUsage()
-        dayBuckets[key].tokens = tokenAdd(dayBuckets[key].tokens, tokens)
-        dayBuckets[key].cost += cost
-        dayBuckets[key].count += 1
-        if (!modelBuckets[bucket]) modelBuckets[bucket] = zeroUsage()
-        modelBuckets[bucket].tokens = tokenAdd(modelBuckets[bucket].tokens, tokens)
-        modelBuckets[bucket].cost += cost
-        modelBuckets[bucket].count += 1
+        const item = bucketMessage(message, dayBuckets, modelBuckets)
+        if (!item) continue
+        const { tokens, cost, bucket } = item
         messageTotal.input += tokens.input
         messageTotal.output += tokens.output
         messageTotal.reasoning += tokens.reasoning
@@ -991,7 +1005,9 @@ async function syncFromDatabase(options) {
       row.steps = steps
       row.models = modelBuckets
       row.deleted = false
-      row.movedTo = existing?.movedTo
+      // The database places this session in this folder, so any earlier move
+      // marker is stale (for example after moving the session back).
+      row.movedTo = undefined
       if (session.fork_session_id) row.forkedFrom = session.fork_session_id
       if (lastModel) row.currentModel = lastModel
       else if (session.model) {
@@ -1020,6 +1036,42 @@ async function syncFromDatabase(options) {
       grand.cacheWrite += rowTokens.cacheWrite
       sessionCount += 1
       messageCount += steps
+    }
+
+    // Moved sessions keep their pre-move history in the source ledger while the
+    // destination counts only what happened after the move. This rebuild
+    // clears `days` and `models`, so put the source side back from the messages
+    // that still exist; otherwise the first sync after a move erases the older
+    // days and model breakdown even though the session total survives.
+    for (const [id, row] of Object.entries(ledger.sessions)) {
+      if (seen.has(id) || !row.movedTo) continue
+      const start = n(row.baselineAt)
+      const end = n(row.lastSeen)
+      const dayBuckets = {}
+      const modelBuckets = {}
+      for (const message of bySession.get(id) ?? []) {
+        const at = n(message.time_created)
+        if (at && start && at < start) continue
+        if (at && end && at >= end) continue
+        bucketMessage(message, dayBuckets, modelBuckets)
+      }
+      for (const [key, usage] of Object.entries(dayBuckets)) {
+        if (!ledger.days[key]) ledger.days[key] = zeroUsage()
+        ledger.days[key].tokens = tokenAdd(ledger.days[key].tokens, usage.tokens)
+        ledger.days[key].cost += usage.cost
+        ledger.days[key].count += usage.count
+      }
+      // The row's own breakdown keeps auxiliary usage and attributions that
+      // never appear as messages. Trust it when it covers at least as much as
+      // the messages do.
+      const recorded = row.models && typeof row.models === "object" ? row.models : {}
+      const models = modelsTokens(recorded) >= modelsTokens(modelBuckets) ? recorded : modelBuckets
+      for (const [key, usage] of Object.entries(models)) {
+        if (!ledger.models[key]) ledger.models[key] = zeroUsage()
+        ledger.models[key].tokens = tokenAdd(ledger.models[key].tokens, tokensFrom(usage?.tokens))
+        ledger.models[key].cost += n(usage?.cost)
+        ledger.models[key].count += n(usage?.count)
+      }
     }
 
     // Sessions the ledger remembers but the database no longer has (deleted).
@@ -1134,6 +1186,9 @@ async function main() {
     if (Number.isFinite(since)) rows = rows.filter((row) => row.updated >= since || row.created >= since)
   }
   rows.sort((a, b) => tokenTotal(b.tokens) - tokenTotal(a.tokens))
+  // `--limit` caps the listed sessions in every output format; aggregate
+  // totals and breakdowns still describe the full filtered set.
+  const shown = options.limit > 0 ? rows.slice(0, options.limit) : rows
 
   const pricing = loadPricing()
   const modelPricing = pricedTotals(models, pricing)
@@ -1217,7 +1272,7 @@ async function main() {
       },
       days: dayReport,
       models: modelReport,
-      sessions: rows.map((row) => ({ ...row, totalTokens: tokenTotal(row.tokens), value: n(row.value) })),
+      sessions: shown.map((row) => ({ ...row, totalTokens: tokenTotal(row.tokens), value: n(row.value) })),
     }
     process.stdout.write(JSON.stringify(payload, null, 2) + "\n")
     return
@@ -1248,7 +1303,7 @@ async function main() {
       return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
     }
     const lines = [header.join(",")]
-    for (const row of rows) {
+    for (const row of shown) {
       lines.push(
         [
           row.id,
@@ -1472,7 +1527,6 @@ async function main() {
   }
 
   out.push(line)
-  const shown = options.limit > 0 ? rows.slice(0, options.limit) : rows
   const showSessionCost = rows.some((row) => row.cost > 0)
   const showSessionValue = !showSessionCost && rows.some((row) => n(row.value) > 0)
   const amountWidth = showSessionCost || showSessionValue ? 9 : 0

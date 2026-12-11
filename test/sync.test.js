@@ -73,6 +73,7 @@ try {
         old: row("old", 100),
         gone: row("gone", 50, { models: { "test/gone": usage(50) } }),
         moved: row("moved", 40, { movedTo: "/tmp/tokensight-moved-away" }),
+        back: row("back", 60, { movedTo: "/tmp/tokensight-moved-away" }),
         forked: row("forked", 300, {
           forkedFrom: "parent",
           baseline: tokens(100),
@@ -130,6 +131,18 @@ try {
   insertSession.run("forked", "parent", directory, "Forked", 300, now - 60_000, now)
   insertSession.run("compact", null, directory, "Compaction", 80, now - 10_000, now)
   insertSession.run("newfork", "parent", directory, "New fork", 40, now - 30_000, now)
+  insertSession.run("back", null, directory, "Moved back", 60, now - 10_000, now)
+  // Keep the move source folder alive in the database so sync has to rebuild
+  // that ledger; otherwise it is never touched and the bug cannot appear.
+  insertSession.run(
+    "stay",
+    null,
+    "/tmp/tokensight-moved-source",
+    "Still here",
+    0,
+    now - 2_000,
+    now - 1_000,
+  )
 
   const insertMessage = db.prepare(
     `insert into session_message (id, session_id, type, seq, time_created, time_updated, data)
@@ -157,6 +170,7 @@ try {
   message("m4", "forked", "compaction", 3, now - 40_000, "compact", 30)
   message("m5", "compact", "assistant", 1, now - 8_000, "small", 20)
   message("m6", "compact", "compaction", 2, now - 7_000, "compact", 30)
+  message("m12", "back", "assistant", 1, now - 9_000, "back", 60)
 
   const target = "/tmp/tokensight-sync-target"
   insertSession.run("legacy", null, target, "Legacy move", 100, now - 20_000, now - 15_000)
@@ -209,6 +223,8 @@ try {
   assert.equal(afterSync.sessions.gone.deleted, true, "database deletions become tombstones")
   assert.equal(afterSync.sessions.moved.deleted, false, "moved sessions are not tombstones")
   assert.equal(afterSync.sessions.moved.movedTo, "/tmp/tokensight-moved-away")
+  assert.equal(afterSync.sessions.back.movedTo, undefined, "a session that moved back is live again")
+  assert.equal(afterSync.models["test/back"].tokens.input, 60)
   assert.equal(afterSync.sessions.old.tokens.input, 200, "existing rows are rebuilt")
   assert.equal(afterSync.sessions.forked.tokens.input, 300, "fork own usage is preserved")
   assert.equal(afterSync.sessions.compact.tokens.input, 80)
@@ -228,6 +244,10 @@ try {
   assert.equal(repairedSource.sessions.legacy.directory, target)
   assert.equal(repairedSource.sessions.legacy2.movedTo, target, "rows moved in place are marked")
   assert.equal(repairedSource.sessions.legacy2.deleted, false, "moved rows are not tombstones")
+  const sourceDayInput = Object.values(repairedSource.days).reduce((sum, value) => sum + value.tokens.input, 0)
+  assert.equal(sourceDayInput, 130, "the source ledger keeps its pre-move days")
+  assert.equal(repairedSource.models["test/legacy"].tokens.input, 100, "the source keeps its pre-move models")
+  assert.equal(repairedSource.models["test/legacy2"].tokens.input, 30)
   const targetLedger = JSON.parse(fs.readFileSync(path.join(ledgers, `ledger-${hash(target)}.json`), "utf8"))
   assert.equal(targetLedger.sessions.legacy.baselineInTotals, true)
   assert.equal(targetLedger.sessions.legacy2.tokens.input, 30, "in-place moved rows keep their total")
@@ -250,9 +270,28 @@ try {
   assert.equal(report.sessions.find((item) => item.id === "gone").deleted, true)
   assert.equal(report.sessions.find((item) => item.id === "moved").deleted, false)
   assert.equal(report.sessions.find((item) => item.id === "forkmoved").tokens.input, 200, "moved forks are not counted twice")
+  assert.equal(report.models["test/legacy"].tokens.input, 100, "pre-move models survive the move")
   assert.equal(Object.keys(report.days).length > 0, true)
   assert.equal(fs.statSync(ledgers).mode & 0o777, 0o700, "ledger folder is private")
   assert.equal(fs.statSync(ledgerFile).mode & 0o777, 0o600, "ledger file is private")
+
+  // Rebuilding is idempotent: the source keeps the same pre-move slice and
+  // does not accumulate it again.
+  run(["sync", "--no-color"])
+  const sourceAgain = JSON.parse(fs.readFileSync(sourceLedger, "utf8"))
+  const sourceAgainDays = Object.values(sourceAgain.days).reduce((sum, value) => sum + value.tokens.input, 0)
+  assert.equal(sourceAgainDays, 130, "a second sync does not duplicate source days")
+  assert.equal(sourceAgain.models["test/legacy"].tokens.input, 100, "a second sync does not duplicate source models")
+  const reportAgain = JSON.parse(run(["--json"]))
+  assert.deepEqual(reportAgain.totals, report.totals, "a second sync keeps the report totals stable")
+  assert.deepEqual(reportAgain.days, report.days, "a second sync keeps the day buckets stable")
+  assert.deepEqual(reportAgain.models, report.models, "a second sync keeps the model buckets stable")
+
+  const limited = JSON.parse(run(["--json", "--limit", "2"]))
+  assert.equal(limited.sessions.length, 2, "--limit caps JSON sessions")
+  assert.equal(limited.totals.sessions, report.totals.sessions, "--limit does not change JSON totals")
+  const limitedCsv = run(["--csv", "--limit", "2"]).trim().split("\n")
+  assert.equal(limitedCsv.length, 3, "--limit caps CSV rows")
 
   const future = JSON.parse(run(["--json", "--since", "2030-01-01"]))
   assert.equal(future.sessions.length, 0)

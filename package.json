@@ -1,6 +1,6 @@
 {
   "name": "tokensight",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Token usage and cost reports for OpenCode: a /tokens TUI and a standalone tokensight CLI.",
   "license": "MIT",
   "author": "wert-coder",

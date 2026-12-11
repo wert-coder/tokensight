@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.3 — 2026-12-11
+
+- Fixed `tokensight sync` erasing a moved session's earlier days and model
+  breakdown when the source folder still had other sessions. The source ledger
+  now rebuilds the pre-move slice from the messages it owns.
+- Closed a sync/reconcile race: the timestamp used to merge live events is now
+  captured before the database read, so events that land during an import are
+  not skipped.
+- A sync no longer lowers a day's live step count when it rebuilds day buckets
+  from messages.
+- A session moved back to its original folder is treated as live again instead
+  of staying frozen as a moved copy.
+- `--limit` now caps the session list in `--json` and `--csv` output too, not
+  only in the text report. Totals still cover every filtered session.
+
 ## 0.4.2 — 2026-12-10
 
 - Fixed database sync double-counting moved sessions: the old ledger copy is

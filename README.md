@@ -131,9 +131,10 @@ session it opens as the largest dialog instead.
 | `tokensight prices` | Refresh the list-price catalog |
 
 `--json` includes totals, days, models, sessions, spent, and list value for
-each level. `--csv` adds a `value` column. With `--location` or `--since`,
-session totals are filtered while the activity and model breakdowns stay
-global; the text report labels them accordingly.
+each level. `--csv` adds a `value` column. `--location` filters sessions while
+activity and model breakdowns stay global; `--since` also drops earlier days.
+`--limit` caps the listed sessions in every format without changing the
+totals.
 
 ## Install details
 
