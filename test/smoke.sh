@@ -40,12 +40,12 @@ grep -q 'Demo session' "$TMP/report.txt"
 XDG_CACHE_HOME="$TMP/cache" node "$ROOT/bin/tokensight" dashboard >"$TMP/dashboard.log"
 DASH="$TMP/cache/tokensight/dashboard.html"
 test -f "$DASH"
-MODE="$(stat -f %Lp "$DASH" 2>/dev/null || stat -c %a "$DASH")"
+MODE="$(node -e 'console.log((require("node:fs").statSync(process.argv.at(-1)).mode & 0o777).toString(8))' "$DASH")"
 if [ "$MODE" != "600" ]; then
   echo "dashboard file is not private: $MODE" >&2
   exit 1
 fi
-DIRMODE="$(stat -f %Lp "$TMP/cache/tokensight" 2>/dev/null || stat -c %a "$TMP/cache/tokensight")"
+DIRMODE="$(node -e 'console.log((require("node:fs").statSync(process.argv.at(-1)).mode & 0o777).toString(8))' "$TMP/cache/tokensight")"
 if [ "$DIRMODE" != "700" ]; then
   echo "dashboard folder is not private: $DIRMODE" >&2
   exit 1
