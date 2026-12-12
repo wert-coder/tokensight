@@ -11,6 +11,8 @@
  */
 
 import { Plugin } from "@opencode/plugin/tui"
+import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
 import { readFile, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
@@ -1094,6 +1096,42 @@ function Heatmap(props: {
   )
 }
 
+/** The dashboard command ships next to the plugin; fall back to the usual install paths. */
+function dashboardCli(): string {
+  const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+  const local = (import.meta as any).dir
+  const candidates = [
+    local ? join(local, "bin", "tokensight") : "",
+    join(config, "opencode", "plugins", "tokensight", "bin", "tokensight"),
+    join(homedir(), ".local", "bin", "tokensight"),
+  ]
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate
+  }
+  return "tokensight"
+}
+
+function notify(context: any, message: string, variant: "info" | "success" | "error") {
+  try {
+    context.ui.toast?.show({ title: "Tokensight", message, variant })
+  } catch {}
+}
+
+function openDashboard(context: any) {
+  notify(context, "Building the dashboard…", "info")
+  try {
+    execFile(dashboardCli(), ["dashboard", "--open"], { timeout: 30_000 }, (error, _stdout, stderr) => {
+      if (error) {
+        notify(context, String(stderr || error.message || "").trim() || "Could not open the HTML dashboard.", "error")
+        return
+      }
+      notify(context, "Dashboard opened in your browser.", "success")
+    })
+  } catch (error) {
+    notify(context, `Could not open the HTML dashboard.\n\n${String(error)}`, "error")
+  }
+}
+
 function ReportView(props: { context: any; report: Report; panel?: any }) {
   const terminalWidth = props.context.renderer?.width ?? 160
   const terminalHeight = props.context.renderer?.height ?? 50
@@ -1186,6 +1224,13 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
         bind: "3",
         enabled: () => tab() === "overview",
         run: () => setPeriod("7d"),
+      },
+      {
+        id: "tokensight.dashboard",
+        title: "Tokensight: open the HTML dashboard",
+        bind: "w",
+        enabled: () => true,
+        run: () => openDashboard(props.context),
       },
     ],
   }))
@@ -1722,11 +1767,11 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           <text fg={faint}>
             {tight
               ? tab() === "overview"
-                ? "1/2/3 · Tab · Esc"
-                : "Tab · Esc"
+                ? "1/2/3 · Tab · w web · Esc"
+                : "Tab · w web · Esc"
               : tab() === "overview"
-                ? "1/2/3 period · Tab switch · Esc closes · ↑/↓ scroll"
-                : "Tab switch · Esc closes · ↑/↓ scroll"}
+                ? "1/2/3 · Tab switch · w web · Esc closes · ↑/↓ scroll"
+                : "Tab switch · w web · Esc closes · ↑/↓ scroll"}
           </text>
           <text fg={faint}>{tight ? "" : tab() === "overview" ? "aggregates only" : "list prices from models.dev"}</text>
         </box>

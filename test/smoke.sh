@@ -40,6 +40,11 @@ grep -q 'Demo session' "$TMP/report.txt"
 XDG_CACHE_HOME="$TMP/cache" node "$ROOT/bin/tokensight" dashboard >"$TMP/dashboard.log"
 DASH="$TMP/cache/tokensight/dashboard.html"
 test -f "$DASH"
+COLUMNS="$(grep -o 'class="heat-col"' "$DASH" | wc -l | tr -d ' ')"
+if [ "$COLUMNS" != "30" ]; then
+  echo "dashboard heatmap has $COLUMNS weeks instead of 30" >&2
+  exit 1
+fi
 MODE="$(node -e 'console.log((require("node:fs").statSync(process.argv.at(-1)).mode & 0o777).toString(8))' "$DASH")"
 if [ "$MODE" != "600" ]; then
   echo "dashboard file is not private: $MODE" >&2

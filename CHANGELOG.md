@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 — 2026-12-12
+
+- Made the HTML dashboard more compact: a narrower page, smaller cards and
+  type, and tighter model rows.
+- The dashboard heatmap now always shows the full 30-week grid instead of
+  shrinking to the weeks that contain data.
+- Press `w` in `/tokens` to write the HTML dashboard and open it in the
+  browser.
+
 ## 0.5.0 — 2026-12-12
 
 - Added a usage dashboard in two places: a new **Overview** tab in `/tokens`

@@ -119,6 +119,7 @@ reports. Free models are valued at their paid sibling's rates when one exists.
 | Open from the palette | **Tokensight: Show usage report** |
 | Switch Overview / Models | `Tab`, or click the tab |
 | Change period | `1` All · `2` 30 days · `3` 7 days |
+| Open the HTML dashboard | `w` |
 | Close | `Esc` |
 | Scroll the report | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` |
 
@@ -128,8 +129,9 @@ days, Peak hour, and Favorite model. A heatmap of daily activity for the last
 30 weeks sits below. **Models** keeps the detailed all-time hero, current
 session, activity and model breakdowns, and the session table. The whole report
 scrolls as one page, and the Overview hides card notes at short terminal heights
-so it remains usable at 80×24. Outside a session it opens as the largest dialog
-instead.
+so it remains usable at 80×24. Press `w` to write the standalone HTML
+dashboard and open it in your browser without leaving the report. Outside a
+session it opens as the largest dialog instead.
 
 ### HTML dashboard
 
