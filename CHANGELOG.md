@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 — 2026-12-12
+
+- Restored the single-page terminal report. The Overview and Models tabs, six
+  cards, and heatmap made `/tokens` feel cramped, so the report is once again
+  the readable hero, Today / Last 7 Days, activity, models, and session table.
+- Kept `w` to write the HTML dashboard and open it in the browser. The HTML
+  dashboard is unchanged.
+
 ## 0.5.1 — 2026-12-12
 
 - Made the HTML dashboard more compact: a narrower page, smaller cards and

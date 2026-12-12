@@ -25,7 +25,8 @@ restarts, or switching folders.
 - **One report for everything.** Per-project ledgers merge into a single view,
   with per-session, per-day, and per-model detail.
 - **A dashboard that stays local.** Six usage cards, period filters, and a
-  contribution heatmap in `/tokens`, or as a self-contained HTML page.
+  contribution heatmap in a self-contained HTML page — open it with `w` from
+  the `/tokens` report.
 - **Spent vs. list value.** See what you actually paid, and what the same tokens
   would cost at published prices.
 - **Free to check.** Reports read local files, so opening `/tokens` does not
@@ -117,21 +118,15 @@ reports. Free models are valued at their paid sibling's rates when one exists.
 | --- | --- |
 | Open the report | `/tokens` or `/tokenusage` |
 | Open from the palette | **Tokensight: Show usage report** |
-| Switch Overview / Models | `Tab`, or click the tab |
-| Change period | `1` All · `2` 30 days · `3` 7 days |
 | Open the HTML dashboard | `w` |
 | Close | `Esc` |
 | Scroll the report | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` |
 
-The report opens full screen. **Overview** answers the selected period with six
-cards: Sessions, Messages (completed assistant messages), Total tokens, Active
-days, Peak hour, and Favorite model. A heatmap of daily activity for the last
-30 weeks sits below. **Models** keeps the detailed all-time hero, current
-session, activity and model breakdowns, and the session table. The whole report
-scrolls as one page, and the Overview hides card notes at short terminal heights
-so it remains usable at 80×24. Press `w` to write the standalone HTML
-dashboard and open it in your browser without leaving the report. Outside a
-session it opens as the largest dialog instead.
+The report opens full screen as one readable page: the all-time hero, Today and
+Last 7 Days cards, the current session, token and value breakdowns, daily
+activity, top models, and the session table. It stays usable at 80×24. Press
+`w` to write the standalone HTML dashboard and open it in your browser without
+leaving the report. Outside a session it opens as the largest dialog instead.
 
 ### HTML dashboard
 
@@ -146,9 +141,9 @@ It loads no fonts, scripts, images, or styles from the network, and a
 Content-Security-Policy blocks outbound requests. The default file is `0600`
 inside a `0700` folder.
 
-It mirrors the TUI: **Overview** and **Models** tabs, `All` / `30d` / `7d`
-periods for the six cards and the model breakdown, and an all-time heatmap for
-the last 30 weeks. Theme colors follow `prefers-color-scheme`.
+The page has **Overview** and **Models** tabs, `All` / `30d` / `7d` periods for
+the six cards and the model breakdown, and a daily-activity heatmap for the last
+30 weeks. Theme colors follow `prefers-color-scheme`.
 
 The dashboard is aggregate-only. It never writes session titles, directories,
 session IDs, or message content into the file. Regenerate it after new usage or
@@ -259,7 +254,7 @@ Tokensight is two plugins plus a CLI:
 | Piece | Job |
 | --- | --- |
 | `index.ts` | Server plugin: records usage, models, days, and history |
-| `tui.tsx` | TUI plugin: `/tokens` Overview/Models report, palette command, footer total |
+| `tui.tsx` | TUI plugin: `/tokens` report, `w` dashboard shortcut, palette command, footer total |
 | `bin/tokensight` | Report, JSON/CSV export, database import, HTML dashboard |
 
 - `Session.Info.tokens` and `session.usage.updated` are the authoritative
