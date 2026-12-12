@@ -17,7 +17,9 @@
 - Daily buckets now store per-model usage and 24 hourly message counts
   (`daysVersion: 4`). `tokensight sync` backfills the new detail from
   `session_message`, and the plugin records it live, so period filters are
-  exact instead of falling back to all-time data.
+  exact instead of falling back to all-time data. Period **Sessions** counts
+  follow each session's OpenCode update time, not the moment Tokensight first
+  imported it, so older history no longer appears in 30-day or 7-day cards.
 - Day and message counts now mean completed assistant messages, not
   compaction messages. Compaction tokens remain in totals and model history.
 - Both interfaces follow the active theme: the TUI uses OpenCode's palette and

@@ -390,7 +390,9 @@ function periodStats(period, days, allModels, rows) {
     sessionCount = rows.length
   } else {
     const start = keys.length ? new Date(`${keys[0]}T00:00:00`).getTime() : Date.now()
-    sessionCount = rows.filter((row) => n(row.lastSeen) >= start).length
+    // `lastSeen` records when Tokensight first observed a session, which can be
+    // long after its real activity. `updated` comes from OpenCode itself.
+    sessionCount = rows.filter((row) => (n(row.updated) || n(row.lastSeen)) >= start).length
   }
 
   const periodModels = period === "all" ? allModels : range.models

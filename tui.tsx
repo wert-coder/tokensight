@@ -563,7 +563,9 @@ function periodStats(report: Report, period: Period): PeriodStats {
       for (let hour = 0; hour < 24; hour++) hours[hour] += n(value.hours?.[hour])
     }
     const start = keys.length ? new Date(`${keys[0]}T00:00:00`).getTime() : Date.now()
-    sessions = [...report.sessions.values()].filter((row) => n(row.lastSeen) >= start).length
+    // `lastSeen` records when Tokensight first observed a session, which can be
+    // long after its real activity. `updated` comes from OpenCode itself.
+    sessions = [...report.sessions.values()].filter((row) => (n(row.updated) || n(row.lastSeen)) >= start).length
   }
 
   const grouped = groupModels(models)

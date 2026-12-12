@@ -93,9 +93,9 @@ const todayUsage = make(3_000_000, 150_000, 4, 10)
 const olderUsage = make(1_000_000, 100_000, 1, 12)
 const model = { tokens: todayUsage.tokens, cost: 0, count: 4 }
 const oldModel = { tokens: olderUsage.tokens, cost: 0, count: 1 }
-const session = (id, at, data) => ({
+const session = (id, at, data, lastSeen = at) => ({
   id, title: "Period test", directory: "/tmp/tokensight-period", created: at, updated: at,
-  firstSeen: at, lastSeen: at, tokens: data.tokens, cost: 0, steps: data.usage.count,
+  firstSeen: at, lastSeen, tokens: data.tokens, cost: 0, steps: data.usage.count,
   deleted: false, models: { "opencode/test-period#high": data.usage },
 })
 const allTokens = { ...zero(), input: 4_000_000, output: 250_000 }
@@ -105,7 +105,9 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
   createdAt: older.getTime(), updatedAt: today.getTime(), daysVersion: 4,
   sessions: {
     ses_period_today: session("ses_period_today", today.getTime(), todayUsage),
-    ses_period_older: session("ses_period_older", older.getTime(), olderUsage),
+    // Imported history keeps a recent lastSeen even though its real activity
+    // is old, so period counts must follow the OpenCode update time.
+    ses_period_older: session("ses_period_older", older.getTime(), olderUsage, Date.now()),
   },
   days: {
     [key(today)]: { tokens: todayUsage.tokens, cost: 0, count: 4, models: { "opencode/test-period#high": model }, hours: todayUsage.hours },
