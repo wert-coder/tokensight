@@ -32,6 +32,16 @@ type Usage = {
   count: number
 }
 
+/**
+ * A day keeps the same totals as before plus the detail the dashboard needs:
+ * per-model usage and assistant-message counts per local hour. Older ledgers
+ * omit both fields; readers treat them as empty and `sync` backfills them.
+ */
+type DayUsage = Usage & {
+  models?: Record<string, Usage>
+  hours?: number[]
+}
+
 type SessionRow = {
   id: string
   title: string
@@ -76,7 +86,7 @@ type Ledger = {
   backfilledAt?: number
   daysVersion?: number
   sessions: Record<string, SessionRow>
-  days: Record<string, Usage>
+  days: Record<string, DayUsage>
   models: Record<string, Usage>
   totals: Usage & { sessions: number; deletedSessions: number; steps: number }
   seenEvents: string[]
@@ -160,6 +170,42 @@ function addUsage(target: Record<string, Usage>, key: string, tokens: Tokens, co
   current.count += count
 }
 
+function zeroDay(): DayUsage {
+  return { ...zeroUsage(), models: {}, hours: Array(24).fill(0) }
+}
+
+function ensureDay(target: Record<string, DayUsage>, key: string): DayUsage {
+  const current = (target[key] ??= zeroDay())
+  if (!current.models || typeof current.models !== "object") current.models = {}
+  if (!Array.isArray(current.hours) || current.hours.length !== 24) current.hours = Array(24).fill(0)
+  return current
+}
+
+/** Add aggregate usage to a day, including the model bucket that produced it. */
+function addDayUsage(
+  target: Record<string, DayUsage>,
+  ts: number,
+  tokens: Tokens,
+  cost: number,
+  count: number,
+  bucket?: string,
+): DayUsage {
+  const day = ensureDay(target, dayKey(ts))
+  day.tokens = tokenAdd(day.tokens, tokens)
+  day.cost += cost
+  day.count += count
+  if (bucket) addUsage(day.models!, bucket, tokens, cost, count)
+  return day
+}
+
+/** Count one assistant message in its local hour. */
+function addDayStep(target: Record<string, DayUsage>, ts: number, bucket: string): DayUsage {
+  const day = addDayUsage(target, ts, zeroTokens(), 0, 1, bucket)
+  const hour = new Date(ts).getHours()
+  day.hours![hour] = n(day.hours![hour]) + 1
+  return day
+}
+
 function dayKey(ts: number): string {
   const date = new Date(ts)
   const month = String(date.getMonth() + 1).padStart(2, "0")
@@ -194,7 +240,7 @@ function emptyLedger(directory: string, projectID?: string): Ledger {
     createdAt: now,
     updatedAt: now,
     backfilledAt: undefined,
-    daysVersion: 2,
+    daysVersion: 4,
     sessions: {},
     days: {},
     models: {},
@@ -282,7 +328,7 @@ function addUsageRecord(
   // Backfilled history has no trustworthy timestamp: the session total covers
   // an unknown span of days. Keep it in the model/session totals but do not
   // invent a daily bucket for it.
-  if (withDay) addUsage(ledger.days, dayKey(ts), tokens, cost, count)
+  if (withDay) addDayUsage(ledger.days, ts, tokens, cost, count, bucket)
   addUsage(ledger.models, bucket, tokens, cost, count)
   addUsage(row.models, bucket, tokens, cost, count)
 }
@@ -373,13 +419,17 @@ function reconcileAfterSync(previous: Ledger, external: Ledger) {
       const tokens = tokensFrom(row.tokens)
       const cost = n(row.cost)
       if (!tokenAny(tokens) && cost <= 0) continue
-      addUsage(external.days, dayKey(n(row.lastSeen) || now), tokens, cost, 0)
+      const at = n(row.lastSeen) || now
+      const steps = n(row.steps)
+      const day = addDayUsage(external.days, at, tokens, cost, steps)
+      day.hours![new Date(at).getHours()] += steps
       const models: Record<string, Usage> =
         row.models && Object.keys(row.models).length > 0
           ? row.models
           : { _unattributed: { tokens, cost, count: 0 } }
       for (const [key, usage] of Object.entries(models)) {
-        addUsage(external.models, key, tokensFrom(usage?.tokens), n(usage?.cost), 0)
+        addUsage(day.models!, key, tokensFrom(usage?.tokens), n(usage?.cost), n(usage?.count))
+        addUsage(external.models, key, tokensFrom(usage?.tokens), n(usage?.cost), n(usage?.count))
       }
       continue
     }
@@ -387,7 +437,8 @@ function reconcileAfterSync(previous: Ledger, external: Ledger) {
     const tokenGap = tokenDelta(tokensFrom(row.tokens), tokensFrom(target.tokens))
     const costGap = Math.max(0, n(row.cost) - n(target.cost))
     if (tokenAny(tokenGap) || costGap > 0) {
-      addUsage(external.days, dayKey(n(row.lastSeen) || now), tokenGap, costGap, 0)
+      const at = n(row.lastSeen) || now
+      const day = addDayUsage(external.days, at, tokenGap, costGap, 0)
       const hasModels = Boolean(row.models && Object.keys(row.models).length > 0)
       const models: Record<string, Usage> = hasModels
         ? (row.models as Record<string, Usage>)
@@ -397,6 +448,7 @@ function reconcileAfterSync(previous: Ledger, external: Ledger) {
         const partTokens = hasModels ? tokenDelta(tokensFrom(usage?.tokens), tokensFrom(known?.tokens)) : tokenGap
         const partCost = hasModels ? Math.max(0, n(usage?.cost) - n(known?.cost)) : costGap
         if (!tokenAny(partTokens) && partCost <= 0) continue
+        addUsage(day.models!, key, partTokens, partCost, 0)
         addUsage(external.models, key, partTokens, partCost, 0)
         if (!target.models) target.models = {}
         addUsage(target.models, key, partTokens, partCost, 0)
@@ -411,11 +463,16 @@ function reconcileAfterSync(previous: Ledger, external: Ledger) {
   }
 
   // Steps counted live must not shrink when a sync rebuilds the day buckets
-  // from messages. Keep the higher count per day, which covers steps that
-  // ended after the database snapshot and days whose messages are already gone.
+  // from messages. Keep the higher count per day, and restore any hourly
+  // buckets that moved ahead of the database snapshot.
   for (const [key, usage] of Object.entries(previous.days ?? {})) {
-    const gap = n(usage?.count) - n(external.days[key]?.count)
-    if (gap > 0) addUsage(external.days, key, zeroTokens(), 0, gap)
+    const day = ensureDay(external.days, key)
+    const gap = n(usage?.count) - n(day.count)
+    if (gap > 0) day.count += gap
+    for (let hour = 0; hour < 24; hour++) {
+      const hourGap = n(usage?.hours?.[hour]) - n(day.hours![hour])
+      if (hourGap > 0) day.hours![hour] += hourGap
+    }
   }
 
   // Events handled during the sync were marked in memory only.
@@ -439,7 +496,7 @@ function addStep(
   addRecent(row, recent, { at: ts, tokens, cost, bucket })
   // Count the step on its own day right away. Its tokens may be attributed by
   // the next cumulative snapshot, but the step itself has already happened.
-  addUsage(ledger.days, dayKey(ts), zeroTokens(), 0, 1)
+  addDayStep(ledger.days, ts, bucket)
   addUsage(ledger.models, bucket, zeroTokens(), 0, 1)
   addUsage(row.models, bucket, zeroTokens(), 0, 1)
 

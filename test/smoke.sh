@@ -37,6 +37,150 @@ grep -q 'VALUE' "$TMP/report.txt"
 grep -q 'published list prices' "$TMP/report.txt"
 grep -q 'Demo session' "$TMP/report.txt"
 
+XDG_CACHE_HOME="$TMP/cache" node "$ROOT/bin/tokensight" dashboard >"$TMP/dashboard.log"
+DASH="$TMP/cache/tokensight/dashboard.html"
+test -f "$DASH"
+MODE="$(stat -f %Lp "$DASH" 2>/dev/null || stat -c %a "$DASH")"
+if [ "$MODE" != "600" ]; then
+  echo "dashboard file is not private: $MODE" >&2
+  exit 1
+fi
+DIRMODE="$(stat -f %Lp "$TMP/cache/tokensight" 2>/dev/null || stat -c %a "$TMP/cache/tokensight")"
+if [ "$DIRMODE" != "700" ]; then
+  echo "dashboard folder is not private: $DIRMODE" >&2
+  exit 1
+fi
+grep -q 'Overview' "$DASH"
+grep -q '10 AM' "$DASH"
+grep -q 'deepseek-v4.1-flash-free' "$DASH"
+if grep -qE 'https?://' "$DASH"; then
+  echo "dashboard references the network" >&2
+  exit 1
+fi
+if grep -q 'Demo session\|/tmp/tokensight-demo\|ses_tokenledgerdemo0001' "$DASH"; then
+  echo "dashboard leaked session detail" >&2
+  exit 1
+fi
+
+node - "$DASH" <<'NODE'
+const fs = require("node:fs")
+const html = fs.readFileSync(process.argv[2], "utf8")
+for (const period of ["all", "30d", "7d"]) {
+  const start = html.indexOf(`data-period-panel="${period}"`)
+  const next = html.indexOf("data-period-panel=", start + 1)
+  const panel = html.slice(start, next < 0 ? undefined : next)
+  if (!panel.includes("10 AM")) throw new Error(`${period} is missing the fixture peak hour`)
+}
+NODE
+
+mkdir -p "$TMP/period/data/opencode/token-ledger"
+node - "$TMP/period/data/opencode/token-ledger/ledger-period.json" <<'NODE'
+const fs = require("node:fs")
+const today = new Date()
+today.setHours(12, 0, 0, 0)
+const older = new Date(today)
+older.setDate(today.getDate() - 60)
+const key = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+const zero = () => ({ input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 })
+const make = (input, output, count, hour) => {
+  const tokens = { ...zero(), input, output }
+  const usage = { tokens, cost: 0, count }
+  const hours = Array(24).fill(0)
+  hours[hour] = count
+  return { tokens, usage, hours }
+}
+const todayUsage = make(3_000_000, 150_000, 4, 10)
+const olderUsage = make(1_000_000, 100_000, 1, 12)
+const model = { tokens: todayUsage.tokens, cost: 0, count: 4 }
+const oldModel = { tokens: olderUsage.tokens, cost: 0, count: 1 }
+const session = (id, at, data) => ({
+  id, title: "Period test", directory: "/tmp/tokensight-period", created: at, updated: at,
+  firstSeen: at, lastSeen: at, tokens: data.tokens, cost: 0, steps: data.usage.count,
+  deleted: false, models: { "opencode/test-period#high": data.usage },
+})
+const allTokens = { ...zero(), input: 4_000_000, output: 250_000 }
+const allModel = { tokens: allTokens, cost: 0, count: 5 }
+fs.writeFileSync(process.argv[2], JSON.stringify({
+  version: 1, location: { directory: "/tmp/tokensight-period", key: "period" },
+  createdAt: older.getTime(), updatedAt: today.getTime(), daysVersion: 4,
+  sessions: {
+    ses_period_today: session("ses_period_today", today.getTime(), todayUsage),
+    ses_period_older: session("ses_period_older", older.getTime(), olderUsage),
+  },
+  days: {
+    [key(today)]: { tokens: todayUsage.tokens, cost: 0, count: 4, models: { "opencode/test-period#high": model }, hours: todayUsage.hours },
+    [key(older)]: { tokens: olderUsage.tokens, cost: 0, count: 1, models: { "opencode/test-period#high": oldModel }, hours: olderUsage.hours },
+  },
+  models: { "opencode/test-period#high": allModel },
+}))
+NODE
+XDG_DATA_HOME="$TMP/period/data" node "$ROOT/bin/tokensight" dashboard --out "$TMP/period.html" >/dev/null
+node - "$TMP/period.html" <<'NODE'
+const fs = require("node:fs")
+const html = fs.readFileSync(process.argv[2], "utf8")
+const expected = {
+  all: ["2", "5", "4.25M", "2", "10 AM", "test-period"],
+  "30d": ["1", "4", "3.15M", "1", "10 AM", "test-period"],
+  "7d": ["1", "4", "3.15M", "1", "10 AM", "test-period"],
+}
+for (const period of ["all", "30d", "7d"]) {
+  const start = html.indexOf(`data-period-panel="${period}"`)
+  const next = html.indexOf("data-period-panel=", start + 1)
+  const panel = html.slice(start, next < 0 ? undefined : next)
+  const values = [...panel.matchAll(/class="card-value">([^<]*)</g)].map((match) => match[1])
+  if (values.join("|") !== expected[period].join("|")) {
+    throw new Error(`${period} cards: ${values.join("|")}`)
+  }
+}
+NODE
+
+node "$ROOT/bin/tokensight" dashboard --out "$TMP/explicit.html" >/dev/null
+test -f "$TMP/explicit.html"
+if node "$ROOT/bin/tokensight" dashboard --json >/dev/null 2>&1; then
+  echo "dashboard accepted an incompatible flag" >&2
+  exit 1
+fi
+
+mkdir -p "$TMP/untrusted/data/opencode/token-ledger"
+node - "$TMP/untrusted/data/opencode/token-ledger/ledger-escape.json" <<'NODE'
+const fs = require("node:fs")
+const now = Date.now()
+const tokens = { input: 1000, output: 100, reasoning: 0, cacheRead: 0, cacheWrite: 0 }
+const usage = { tokens, cost: 0, count: 1 }
+fs.writeFileSync(process.argv[2], JSON.stringify({
+  version: 1,
+  location: { directory: "/tmp/<script>alert(2)</script>", key: "escape" },
+  createdAt: now,
+  updatedAt: now,
+  daysVersion: 4,
+  sessions: {
+    "ses_escape": {
+      id: "ses_escape",
+      title: "<script>alert(1)</script>",
+      directory: "/tmp/<script>alert(2)</script>",
+      created: now,
+      updated: now,
+      lastSeen: now,
+      tokens,
+      cost: 0,
+      steps: 1,
+      deleted: false,
+      models: { "opencode/<img src=x onerror=alert(3)>": usage },
+    },
+  },
+  days: {
+    "2026-12-09": { tokens, cost: 0, count: 1, models: { "opencode/<img src=x onerror=alert(3)>": usage }, hours: [0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0] },
+  },
+  models: { "opencode/<img src=x onerror=alert(3)>": usage },
+}))
+NODE
+XDG_DATA_HOME="$TMP/untrusted/data" node "$ROOT/bin/tokensight" dashboard --out "$TMP/untrusted.html" >/dev/null
+if grep -q '<script>alert(1)\|<img src=x\|<script>alert(2)' "$TMP/untrusted.html"; then
+  echo "dashboard did not escape untrusted text" >&2
+  exit 1
+fi
+grep -q '&lt;img src=x' "$TMP/untrusted.html"
+
 node "$ROOT/test/sync.test.js"
 
 echo "smoke tests passed"

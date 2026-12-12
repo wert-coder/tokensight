@@ -237,7 +237,32 @@ try {
   assert.equal(afterSync.models["test/own"].tokens.input, 40)
   assert.equal(afterSync.models["test/gone"].tokens.input, 50, "tombstones keep their model breakdown")
   assert.equal(afterSync.models._unattributed.tokens.input, 280, "only true residual usage is unattributed")
-  assert.equal(afterSync.daysVersion, 3)
+  assert.equal(afterSync.daysVersion, 4)
+  for (const [key, day] of Object.entries(afterSync.days)) {
+    assert.equal(Array.isArray(day.hours) && day.hours.length, 24, `${key} keeps 24 hourly buckets`)
+    assert.equal(typeof day.models, "object", `${key} keeps a model breakdown`)
+    assert.equal(
+      day.hours.reduce((sum, value) => sum + value, 0),
+      day.count,
+      `${key} hourly assistant counts match the day count`,
+    )
+    const modelCounts = Object.values(day.models).reduce((sum, value) => sum + (value.count || 0), 0)
+    assert.equal(modelCounts, day.count, `${key} model counts match the day count`)
+    const modelTokens = Object.values(day.models).reduce(
+      (sum, value) =>
+        sum +
+        ["input", "output", "reasoning", "cacheRead", "cacheWrite"].reduce(
+          (part, token) => part + (value.tokens?.[token] || 0),
+          0,
+        ),
+      0,
+    )
+    const dayTokens = ["input", "output", "reasoning", "cacheRead", "cacheWrite"].reduce(
+      (sum, token) => sum + (day.tokens?.[token] || 0),
+      0,
+    )
+    assert.equal(modelTokens, dayTokens, `${key} model tokens match the day total`)
+  }
 
   const repairedSource = JSON.parse(fs.readFileSync(sourceLedger, "utf8"))
   assert.equal(repairedSource.sessions.legacy.movedTo, target)

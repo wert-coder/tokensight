@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.0 — 2026-12-12
+
+- Added a usage dashboard in two places: a new **Overview** tab in `/tokens`
+  and a standalone `tokensight dashboard` HTML page.
+- The Overview shows six cards — Sessions, Messages, Total tokens, Active days,
+  Peak hour, and Favorite model — with all-time, 30-day, and 7-day filters, plus
+  a daily-activity heatmap covering the last 30 weeks.
+- The TUI now has **Overview** and **Models** tabs. Models keeps the detailed
+  all-time hero, activity and model breakdowns, and the session table.
+- The HTML dashboard is a single offline file with no scripts, fonts, or
+  styles loaded from the network. It defaults to
+  `~/.cache/tokensight/dashboard.html` with `0600` permissions and includes
+  aggregates only: no session titles, directories, or IDs. `--out` and
+  `--open` are supported.
+- Daily buckets now store per-model usage and 24 hourly message counts
+  (`daysVersion: 4`). `tokensight sync` backfills the new detail from
+  `session_message`, and the plugin records it live, so period filters are
+  exact instead of falling back to all-time data.
+- Day and message counts now mean completed assistant messages, not
+  compaction messages. Compaction tokens remain in totals and model history.
+- Both interfaces follow the active theme: the TUI uses OpenCode's palette and
+  theme mode, and the HTML page uses `prefers-color-scheme`.
+- At 80×24 the Overview drops card notes and stays scrollable, while the
+  Models tab keeps the full report available.
+- Added regression coverage for per-day model/hour buckets, dashboard privacy,
+  HTML escaping, offline output, and private file permissions.
+
 ## 0.4.3 — 2026-12-11
 
 - Fixed `tokensight sync` erasing a moved session's earlier days and model

@@ -93,7 +93,24 @@
         "cacheWrite": 0
       },
       "cost": 0,
-      "count": 3
+      "count": 3,
+      "models": {
+        "opencode/deepseek-v4.1-flash-free#max": {
+          "tokens": {
+            "input": 1000000,
+            "output": 100000,
+            "reasoning": 50000,
+            "cacheRead": 2000000,
+            "cacheWrite": 0
+          },
+          "cost": 0,
+          "count": 3
+        }
+      },
+      "hours": [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0,
+        0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0
+      ]
     }
   },
   "models": {

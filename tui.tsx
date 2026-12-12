@@ -14,6 +14,7 @@ import { Plugin } from "@opencode/plugin/tui"
 import { readFile, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
+import { createMemo, createSignal } from "solid-js"
 import fallbackPricing from "./pricing.json"
 
 type Tokens = {
@@ -26,11 +27,17 @@ type Tokens = {
 
 type Usage = { tokens: Tokens; cost: number; count: number }
 
+type DayUsage = Usage & {
+  models?: Record<string, Usage>
+  hours?: number[]
+}
+
 type Row = {
   id: string
   title: string
   directory: string
   updated: number
+  lastSeen?: number
   tokens: Tokens
   cost: number
   value?: number
@@ -67,7 +74,7 @@ type Ledger = {
   location: { directory: string; key: string }
   updatedAt: number
   sessions: Record<string, any>
-  days: Record<string, Usage>
+  days: Record<string, DayUsage>
   models: Record<string, Usage>
   totals: Usage & { sessions: number; deletedSessions: number; steps: number }
 }
@@ -75,7 +82,7 @@ type Ledger = {
 type Report = {
   updatedAt: number
   sessions: Map<string, Row>
-  days: Record<string, Usage>
+  days: Record<string, DayUsage>
   models: Record<string, Usage>
   current?: Row
   currentTitle: string
@@ -96,7 +103,15 @@ let panelReport: Report | null = null
 
 const zeroTokens = (): Tokens => ({ input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 })
 const zeroUsage = (): Usage => ({ tokens: zeroTokens(), cost: 0, count: 0 })
+const zeroDay = (): DayUsage => ({ ...zeroUsage(), models: {}, hours: Array(24).fill(0) })
 const n = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
+
+function ensureDay(target: Record<string, DayUsage>, key: string): DayUsage {
+  const current = (target[key] ??= zeroDay())
+  if (!current.models || typeof current.models !== "object") current.models = {}
+  if (!Array.isArray(current.hours) || current.hours.length !== 24) current.hours = Array(24).fill(0)
+  return current
+}
 
 function tokensFrom(value: any): Tokens {
   return {
@@ -344,6 +359,7 @@ function mergeSessions(ledgers: Ledger[]): Map<string, Row> {
         title: String(raw.title ?? ""),
         directory: String(raw.directory ?? ""),
         updated: n(raw.updated),
+        lastSeen: n(raw.lastSeen) || n(raw.updated),
         tokens: tokensFrom(raw.tokens),
         cost: n(raw.cost),
         steps: n(raw.steps),
@@ -372,6 +388,7 @@ function mergeSessions(ledgers: Ledger[]): Map<string, Row> {
         title: next.title || current.title,
         directory: base.directory || current.directory || next.directory,
         updated: Math.max(current.updated, next.updated),
+        lastSeen: Math.max(n(current.lastSeen), n(next.lastSeen)),
         tokens: {
           input: Math.max(current.tokens.input, next.tokens.input),
           output: Math.max(current.tokens.output, next.tokens.output),
@@ -406,12 +423,27 @@ function mergeSessions(ledgers: Ledger[]): Map<string, Row> {
   return rows
 }
 
-function mergeUsage(ledgers: Ledger[], field: "days" | "models"): Record<string, Usage> {
+function mergeUsage(ledgers: Ledger[]): Record<string, Usage> {
   const result: Record<string, Usage> = {}
   for (const ledger of ledgers) {
-    for (const [key, value] of Object.entries(ledger[field] ?? {})) {
+    for (const [key, value] of Object.entries(ledger.models ?? {})) {
       const entry = (result[key] ??= zeroUsage())
       usageAdd(entry, tokensFrom(value?.tokens), n(value?.cost), n(value?.count))
+    }
+  }
+  return result
+}
+
+function mergeDays(ledgers: Ledger[]): Record<string, DayUsage> {
+  const result: Record<string, DayUsage> = {}
+  for (const ledger of ledgers) {
+    for (const [key, value] of Object.entries(ledger.days ?? {})) {
+      const day = ensureDay(result, key)
+      usageAdd(day, tokensFrom(value?.tokens), n(value?.cost), n(value?.count))
+      for (const [model, usage] of Object.entries(value?.models ?? {})) {
+        usageAdd((day.models![model] ??= zeroUsage()), tokensFrom(usage?.tokens), n(usage?.cost), n(usage?.count))
+      }
+      for (let hour = 0; hour < 24; hour++) day.hours![hour] += n(value?.hours?.[hour])
     }
   }
   return result
@@ -441,11 +473,132 @@ function lastKeys(count: number): string[] {
   return keys
 }
 
+type Period = "all" | "30d" | "7d"
+
+type PeriodStats = {
+  period: Period
+  label: string
+  tokens: Tokens
+  cost: number
+  count: number
+  sessions: number
+  activeDays: number
+  days: number
+  peak?: { hour: number; count: number }
+  favorite?: { name: string; tokens: number }
+  modelTokens: number
+  hasHourDetail: boolean
+  hasModelDetail: boolean
+}
+
+function periodKeys(period: Period, days: Record<string, DayUsage>): string[] {
+  if (period === "all") return Object.keys(days).sort()
+  return lastKeys(period === "30d" ? 30 : 7).reverse()
+}
+
+function hourLabel(hour: number): string {
+  if (hour === 0) return "12 AM"
+  if (hour === 12) return "12 PM"
+  return `${hour > 12 ? hour - 12 : hour} ${hour < 12 ? "AM" : "PM"}`
+}
+
+function peakHour(hours: number[]): { hour: number; count: number } | undefined {
+  let best = -1
+  let count = 0
+  for (let hour = 0; hour < 24; hour++) {
+    const value = n(hours[hour])
+    if (value > count) {
+      best = hour
+      count = value
+    }
+  }
+  return best >= 0 ? { hour: best, count } : undefined
+}
+
+function groupModels(models: Record<string, Usage>): Array<{ name: string; tokens: number; internal: boolean }> {
+  const groups = new Map<string, { name: string; tokens: number; internal: boolean }>()
+  for (const [key, usage] of Object.entries(models)) {
+    const total = tokenTotal(tokensFrom(usage?.tokens))
+    if (total <= 0) continue
+    const name = shortModel(key)
+    const group = groups.get(name) ?? { name, tokens: 0, internal: key.startsWith("_") }
+    group.tokens += total
+    group.internal = group.internal || key.startsWith("_")
+    groups.set(name, group)
+  }
+  return [...groups.values()].sort((a, b) => b.tokens - a.tokens)
+}
+
+function periodStats(report: Report, period: Period): PeriodStats {
+  const keys = periodKeys(period, report.days)
+  let tokens = zeroTokens()
+  let cost = 0
+  let count = 0
+  let activeDays = 0
+  let sessions = 0
+  let models: Record<string, Usage> = {}
+  const hours = Array(24).fill(0)
+
+  if (period === "all") {
+    tokens = report.totals.tokens
+    cost = report.totals.cost
+    count = report.steps
+    sessions = report.sessionCount
+    models = report.models
+    for (const value of Object.values(report.days)) {
+      for (let hour = 0; hour < 24; hour++) hours[hour] += n(value.hours?.[hour])
+      if (tokenTotal(tokensFrom(value.tokens)) > 0) activeDays += 1
+    }
+  } else {
+    for (const key of keys) {
+      const value = report.days[key]
+      if (!value) continue
+      tokens = tokenAdd(tokens, tokensFrom(value.tokens))
+      cost += n(value.cost)
+      count += n(value.count)
+      if (tokenTotal(tokensFrom(value.tokens)) > 0) activeDays += 1
+      for (const [model, usage] of Object.entries(value.models ?? {})) {
+        usageAdd((models[model] ??= zeroUsage()), tokensFrom(usage?.tokens), n(usage?.cost), n(usage?.count))
+      }
+      for (let hour = 0; hour < 24; hour++) hours[hour] += n(value.hours?.[hour])
+    }
+    const start = keys.length ? new Date(`${keys[0]}T00:00:00`).getTime() : Date.now()
+    sessions = [...report.sessions.values()].filter((row) => n(row.lastSeen) >= start).length
+  }
+
+  const grouped = groupModels(models)
+  const peak = peakHour(hours)
+  const favorite = grouped.find((item) => !item.internal)
+  const modelTokens = grouped.reduce((sum, item) => sum + item.tokens, 0)
+  return {
+    period,
+    label: period === "all" ? "All time" : period === "30d" ? "Last 30 days" : "Last 7 days",
+    tokens,
+    cost,
+    count,
+    sessions,
+    activeDays,
+    days: keys.length,
+    peak,
+    favorite:
+      favorite && modelTokens > 0
+        ? { name: favorite.name, tokens: favorite.tokens }
+        : undefined,
+    modelTokens,
+    hasHourDetail: Boolean(peak),
+    hasModelDetail: grouped.length > 0,
+  }
+}
+
+function integer(value: number): string {
+  return Math.round(n(value)).toLocaleString("en-US")
+}
+
 async function collect(context: any): Promise<Report> {
   const ledgers = await readLedgers()
   const sessions = mergeSessions(ledgers)
-  const days = mergeUsage(ledgers, "days")
-  const models = mergeUsage(ledgers, "models")
+  const days = mergeDays(ledgers)
+  const models = mergeUsage(ledgers)
   const live = context.data.session.list?.() ?? []
 
   const route = context.ui.router.current()
@@ -475,6 +628,7 @@ async function collect(context: any): Promise<Report> {
       title: String(info.title ?? existing?.title ?? ""),
       directory: String(info.location?.directory ?? existing?.directory ?? ""),
       updated: n(info.time?.updated) || existing?.updated || Date.now(),
+      lastSeen: n(info.time?.updated) || existing?.lastSeen || Date.now(),
       tokens: effectiveTokens,
       cost: effectiveCost,
       steps: existing?.steps ?? 0,
@@ -494,6 +648,7 @@ async function collect(context: any): Promise<Report> {
         title: next.title || existing.title,
         directory: next.directory || existing.directory,
         updated: Math.max(existing.updated, next.updated),
+        lastSeen: Math.max(n(existing.lastSeen), n(next.lastSeen)),
         tokens: {
           input: Math.max(beforeTokens.input, effectiveTokens.input),
           output: Math.max(beforeTokens.output, effectiveTokens.output),
@@ -516,9 +671,10 @@ async function collect(context: any): Promise<Report> {
     const deltaCost = Math.max(0, effectiveCost - (existing ? existing.cost : 0))
     if (tokenTotal(delta) > 0 || deltaCost > 0) {
       const key = dayKey(Date.now())
-      const entry = (days[key] ??= zeroUsage())
+      const entry = ensureDay(days, key)
       usageAdd(entry, delta, deltaCost)
       const model = next.currentModel ?? "_unknown"
+      usageAdd((entry.models![model] ??= zeroUsage()), delta, deltaCost)
       const modelEntry = (models[model] ??= zeroUsage())
       usageAdd(modelEntry, delta, deltaCost)
     }
@@ -627,7 +783,27 @@ function Rule(props: { color: any }) {
   return <box width="100%" height={1} border={["bottom"]} borderColor={props.color} />
 }
 
-const CLAUDE = {
+type Palette = {
+  paper: any
+  card: any
+  ink: any
+  body: any
+  muted: any
+  faint: any
+  line: any
+  accent: any
+  accentSoft: any
+  olive: any
+  slate: any
+  warn: any
+  hero: any
+  heroText: any
+  heroMuted: any
+  heroAccent: any
+  heat: any[]
+}
+
+const CLAUDE: Palette = {
   paper: "#F0EEE6",
   card: "#FAF9F5",
   ink: "#1F1E1D",
@@ -644,6 +820,48 @@ const CLAUDE = {
   heroText: "#F5F1E8",
   heroMuted: "#B8AFA0",
   heroAccent: "#E58A6B",
+  heat: ["#E9E3D7", "#C9DCF7", "#93B7EC", "#5B85CD", "#2F5DA8"],
+}
+
+/** Follow the active OpenCode theme. Older hosts fall back to the paper palette. */
+function paletteFor(context: any): Palette {
+  const theme = context?.theme
+  if (!theme?.text?.base || !theme?.background?.raised?.base || !theme?.hue?.accent?.[400]) return CLAUDE
+  const dark = context?.themeMode !== "light"
+  const accent = theme.hue.accent[dark ? 400 : 600]
+  return {
+    paper: theme.background.base,
+    card: theme.background.raised.base,
+    ink: theme.text.base,
+    body: theme.text.base,
+    muted: theme.text.muted,
+    faint: theme.text.faint,
+    line: theme.border?.base ?? theme.background.base,
+    accent,
+    accentSoft: theme.hue.accent[dark ? 600 : 300],
+    olive: theme.text.feedback?.success?.base ?? theme.text.base,
+    slate: theme.text.feedback?.info?.base ?? theme.text.base,
+    warn: theme.text.feedback?.error?.base ?? theme.text.base,
+    hero: theme.background.raised.high ?? theme.background.raised.base,
+    heroText: theme.text.base,
+    heroMuted: theme.text.muted,
+    heroAccent: accent,
+    heat: dark
+      ? [
+          theme.hue.neutral[800],
+          theme.hue.interactive[900],
+          theme.hue.interactive[700],
+          theme.hue.interactive[500],
+          theme.hue.interactive[300],
+        ]
+      : [
+          theme.hue.neutral[200],
+          theme.hue.interactive[200],
+          theme.hue.interactive[300],
+          theme.hue.interactive[500],
+          theme.hue.interactive[700],
+        ],
+  }
 }
 
 const BIG_GLYPHS: Record<string, string[]> = {
@@ -739,80 +957,249 @@ function StatCard(props: {
   )
 }
 
+function MetricCard(props: {
+  label: string
+  value: string
+  note: string
+  showNote: boolean
+  accent: any
+  raised: any
+  base: any
+  muted: any
+  faint: any
+}) {
+  return (
+    <box
+      flexDirection="column"
+      flexGrow={1}
+      flexBasis={0}
+      minWidth={0}
+      backgroundColor={props.raised}
+      border={["left"]}
+      borderColor={props.accent}
+      paddingX={2}
+    >
+      <text fg={props.muted} wrapMode="none" truncate={true}>
+        <b>{props.label}</b>
+      </text>
+      <text fg={props.base} wrapMode="none" truncate={true}>
+        <b>{props.value}</b>
+      </text>
+      {props.showNote ? (
+        <text fg={props.faint} wrapMode="none" truncate={true}>
+          {props.note}
+        </text>
+      ) : null}
+    </box>
+  )
+}
+
+function Tab(props: {
+  label: string
+  active: boolean
+  onPress: () => void
+  accent: any
+  raised: any
+  faint: any
+}) {
+  return (
+    <box onMouseUp={props.onPress} paddingX={1} backgroundColor={props.active ? props.raised : undefined}>
+      <text fg={props.active ? props.accent : props.faint}>
+        <b>{props.label}</b>
+      </text>
+    </box>
+  )
+}
+
+function Heatmap(props: {
+  days: Record<string, DayUsage>
+  weeks: number
+  colors: any[]
+  accent: any
+  faint: any
+  line: any
+}) {
+  const end = new Date()
+  end.setHours(12, 0, 0, 0)
+  const start = new Date(end)
+  start.setDate(end.getDate() - props.weeks * 7 + 1)
+  while (start.getDay() !== 1) start.setDate(start.getDate() - 1)
+
+  const columns: Array<Array<{ level: number }>> = []
+  const values: number[] = []
+  const firstKey = dayKey(start.getTime())
+  const lastKey = dayKey(end.getTime())
+  for (const [key, value] of Object.entries(props.days)) {
+    if (key < firstKey || key > lastKey) continue
+    const total = tokenTotal(tokensFrom(value?.tokens))
+    if (total > 0) values.push(total)
+  }
+  values.sort((a, b) => a - b)
+  const quantile = (fraction: number) => values[Math.min(values.length - 1, Math.floor(values.length * fraction))] ?? 0
+  const cuts = [quantile(0.25), quantile(0.5), quantile(0.75)]
+
+  for (const cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 7)) {
+    const column: Array<{ level: number }> = []
+    for (let offset = 0; offset < 7; offset++) {
+      const date = new Date(cursor)
+      date.setDate(cursor.getDate() + offset)
+      const value = props.days[dayKey(date.getTime())]
+      const total = value ? tokenTotal(tokensFrom(value.tokens)) : 0
+      column.push({
+        level: total <= 0 ? 0 : total > cuts[2] ? 4 : total > cuts[1] ? 3 : total > cuts[0] ? 2 : 1,
+      })
+    }
+    columns.push(column)
+  }
+
+  return (
+    <box flexDirection="column" width="100%" marginTop={1}>
+      <box flexDirection="row" width="100%">
+        <text fg={props.accent}>
+          <b>ACTIVITY</b>
+        </text>
+        <text fg={props.faint}>{`  last ${props.weeks} weeks`}</text>
+        <box flexGrow={1} />
+        <text fg={props.faint}>Less </text>
+        {[1, 2, 3, 4].map((level) => (
+          <text key={level} fg={props.colors[level]}>
+            █
+          </text>
+        ))}
+        <text fg={props.faint}> More</text>
+      </box>
+      <box flexDirection="row" marginTop={0}>
+        <box flexDirection="column" width={4}>
+          {["Mon", "", "Wed", "", "Fri", "", ""].map((label, row) => (
+            <text key={row} fg={props.faint}>
+              {label.padEnd(4)}
+            </text>
+          ))}
+        </box>
+        <box flexDirection="column">
+          {Array.from({ length: 7 }, (_, row) => (
+            <text key={row}>
+              {columns.map((column, index) => (
+                <span key={index} fg={column[row].level ? props.colors[column[row].level] : props.line}>
+                  {column[row].level ? "█ " : "  "}
+                </span>
+              ))}
+            </text>
+          ))}
+        </box>
+      </box>
+    </box>
+  )
+}
+
 function ReportView(props: { context: any; report: Report; panel?: any }) {
   const terminalWidth = props.context.renderer?.width ?? 160
   const terminalHeight = props.context.renderer?.height ?? 50
   const panel = props.panel
+  const [tab, setTab] = createSignal<"overview" | "models">("overview")
+  const [period, setPeriod] = createSignal<Period>("all")
   let panelScroll: any
-  if (panel) {
-    panel.focus?.()
-    const page = Math.max(1, Math.floor(terminalHeight / 5))
-    props.context.keymap.layer(() => ({
-      mode: "global",
-      priority: 11,
-      commands: [
-        {
-          id: "tokensight.panel.close",
-          title: "Close Tokensight report",
-          bind: "escape",
-          enabled: () => true,
-          run: () => panel.close(),
-        },
-        {
-          id: "tokensight.panel.down",
-          title: "Scroll Tokensight report down",
-          bind: "down",
-          enabled: () => true,
-          run: () => panelScroll?.scrollBy(page),
-        },
-        {
-          id: "tokensight.panel.up",
-          title: "Scroll Tokensight report up",
-          bind: "up",
-          enabled: () => true,
-          run: () => panelScroll?.scrollBy(-page),
-        },
-        {
-          id: "tokensight.panel.page.down",
-          title: "Page Tokensight report down",
-          bind: "pagedown",
-          enabled: () => true,
-          run: () => panelScroll?.scrollBy(1, "viewport"),
-        },
-        {
-          id: "tokensight.panel.page.up",
-          title: "Page Tokensight report up",
-          bind: "pageup",
-          enabled: () => true,
-          run: () => panelScroll?.scrollBy(-1, "viewport"),
-        },
-        {
-          id: "tokensight.panel.first",
-          title: "Go to the start of the Tokensight report",
-          bind: "home",
-          enabled: () => true,
-          run: () => panelScroll?.scrollTo(0),
-        },
-        {
-          id: "tokensight.panel.last",
-          title: "Go to the end of the Tokensight report",
-          bind: "end",
-          enabled: () => true,
-          run: () => panelScroll?.scrollTo(Infinity),
-        },
-      ],
-    }))
-  }
-  const base = CLAUDE.ink
-  const muted = CLAUDE.muted
-  const faint = CLAUDE.faint
-  const accent = CLAUDE.accent
-  const info = CLAUDE.olive
-  const good = CLAUDE.olive
-  const warn = CLAUDE.warn
-  const rule = CLAUDE.line
-  const raised = CLAUDE.card
-  const paper = CLAUDE.paper
+  const page = Math.max(1, Math.floor(terminalHeight / 5))
+  props.context.keymap.layer(() => ({
+    mode: "global",
+    priority: 11,
+    commands: [
+      ...(panel
+        ? [
+            {
+              id: "tokensight.panel.close",
+              title: "Close Tokensight report",
+              bind: "escape",
+              enabled: () => true,
+              run: () => panel.close(),
+            },
+            {
+              id: "tokensight.panel.down",
+              title: "Scroll Tokensight report down",
+              bind: "down",
+              enabled: () => true,
+              run: () => panelScroll?.scrollBy(page),
+            },
+            {
+              id: "tokensight.panel.up",
+              title: "Scroll Tokensight report up",
+              bind: "up",
+              enabled: () => true,
+              run: () => panelScroll?.scrollBy(-page),
+            },
+            {
+              id: "tokensight.panel.page.down",
+              title: "Page Tokensight report down",
+              bind: "pagedown",
+              enabled: () => true,
+              run: () => panelScroll?.scrollBy(1, "viewport"),
+            },
+            {
+              id: "tokensight.panel.page.up",
+              title: "Page Tokensight report up",
+              bind: "pageup",
+              enabled: () => true,
+              run: () => panelScroll?.scrollBy(-1, "viewport"),
+            },
+            {
+              id: "tokensight.panel.first",
+              title: "Go to the start of the Tokensight report",
+              bind: "home",
+              enabled: () => true,
+              run: () => panelScroll?.scrollTo(0),
+            },
+            {
+              id: "tokensight.panel.last",
+              title: "Go to the end of the Tokensight report",
+              bind: "end",
+              enabled: () => true,
+              run: () => panelScroll?.scrollTo(Infinity),
+            },
+          ]
+        : []),
+      {
+        id: "tokensight.tab",
+        title: "Tokensight: switch tab",
+        bind: "tab",
+        enabled: () => true,
+        run: () => setTab(tab() === "overview" ? "models" : "overview"),
+      },
+      {
+        id: "tokensight.period.all",
+        title: "Tokensight: show all time",
+        bind: "1",
+        enabled: () => tab() === "overview",
+        run: () => setPeriod("all"),
+      },
+      {
+        id: "tokensight.period.30",
+        title: "Tokensight: show 30 days",
+        bind: "2",
+        enabled: () => tab() === "overview",
+        run: () => setPeriod("30d"),
+      },
+      {
+        id: "tokensight.period.7",
+        title: "Tokensight: show 7 days",
+        bind: "3",
+        enabled: () => tab() === "overview",
+        run: () => setPeriod("7d"),
+      },
+    ],
+  }))
+  if (panel) panel.focus?.()
+
+  const colors = paletteFor(props.context)
+  const base = colors.ink
+  const muted = colors.muted
+  const faint = colors.faint
+  const accent = colors.accent
+  const info = colors.olive
+  const good = colors.olive
+  const warn = colors.warn
+  const rule = colors.line
+  const raised = colors.card
+  const paper = colors.paper
 
   const report = props.report
   const updated = report.updatedAt
@@ -840,6 +1227,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
   }
   const topModels = [...modelGroups.values()].sort((a, b) => b.total - a.total).slice(0, 7)
   const modelCount = modelGroups.size
+  const modelTokenTotal = [...modelGroups.values()].reduce((sum, item) => sum + item.total, 0)
 
   const allSessions = [...report.sessions.values()]
     .map((row) => ({ row, total: tokenTotal(row.tokens) }))
@@ -897,6 +1285,163 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
     5 + 9 + (showFolderColumn ? 13 : 0) + (showUpdatedColumn ? 8 : 0) + (showCostColumn || showValueColumn ? 9 : 0)
   const titleWidth = Math.max(12, contentWidth - tableFixed)
   const dialogHeight = Math.max(10, terminalHeight - 4)
+  const compactHeight = terminalHeight < 30
+  const heatWeeks = Math.max(8, Math.min(26, Math.floor((contentWidth - 8) / 2)))
+
+  const tabsRow = (
+    <box flexDirection="row" width="100%" alignItems="center" marginTop={1}>
+      <Tab
+        label="Overview"
+        active={tab() === "overview"}
+        onPress={() => setTab("overview")}
+        accent={accent}
+        raised={raised}
+        faint={faint}
+      />
+      <Tab
+        label="Models"
+        active={tab() === "models"}
+        onPress={() => setTab("models")}
+        accent={accent}
+        raised={raised}
+        faint={faint}
+      />
+      <box flexGrow={1} />
+      {tab() === "overview" ? (
+        <>
+          <Tab
+            label="All"
+            active={period() === "all"}
+            onPress={() => setPeriod("all")}
+            accent={accent}
+            raised={raised}
+            faint={faint}
+          />
+          <Tab
+            label="30d"
+            active={period() === "30d"}
+            onPress={() => setPeriod("30d")}
+            accent={accent}
+            raised={raised}
+            faint={faint}
+          />
+          <Tab
+            label="7d"
+            active={period() === "7d"}
+            onPress={() => setPeriod("7d")}
+            accent={accent}
+            raised={raised}
+            faint={faint}
+          />
+        </>
+      ) : (
+        <text fg={faint}>all time</text>
+      )}
+    </box>
+  )
+
+  const overviewStats = createMemo(() => periodStats(report, period()))
+  const peakValue = () => {
+    const peak = overviewStats().peak
+    return peak ? hourLabel(peak.hour) : "—"
+  }
+  const peakNote = () => {
+    const peak = overviewStats().peak
+    return peak ? `${integer(peak.count)} messages` : "needs tokensight sync"
+  }
+  const favoriteValue = () => overviewStats().favorite?.name ?? "—"
+  const favoriteNote = () => {
+    const stats = overviewStats()
+    if (stats.favorite) return `${share(stats.favorite.tokens, stats.modelTokens)} of model tokens`
+    return stats.hasModelDetail ? "unattributed only" : "needs tokensight sync"
+  }
+  const overview = () => {
+    return (
+      <box flexDirection="column" width="100%">
+        <box flexDirection="row" width="100%" gap={1} marginTop={1}>
+          <MetricCard
+            label="SESSIONS"
+            value={integer(overviewStats().sessions)}
+            note={overviewStats().period === "all" ? "recorded locally" : "active in this period"}
+            showNote={!compactHeight}
+            accent={accent}
+            raised={raised}
+            base={base}
+            muted={muted}
+            faint={faint}
+          />
+          <MetricCard
+            label="MESSAGES"
+            value={integer(overviewStats().count)}
+            note="assistant messages"
+            showNote={!compactHeight}
+            accent={accent}
+            raised={raised}
+            base={base}
+            muted={muted}
+            faint={faint}
+          />
+        </box>
+        <box flexDirection="row" width="100%" gap={1} marginTop={1}>
+          <MetricCard
+            label="TOTAL TOKENS"
+            value={compact(tokenTotal(overviewStats().tokens))}
+            note={`${share(overviewStats().tokens.cacheRead, tokenTotal(overviewStats().tokens))} cache read`}
+            showNote={!compactHeight}
+            accent={accent}
+            raised={raised}
+            base={base}
+            muted={muted}
+            faint={faint}
+          />
+          <MetricCard
+            label="ACTIVE DAYS"
+            value={integer(overviewStats().activeDays)}
+            note={overviewStats().period === "all" ? "days with usage" : `${overviewStats().days} calendar days`}
+            showNote={!compactHeight}
+            accent={accent}
+            raised={raised}
+            base={base}
+            muted={muted}
+            faint={faint}
+          />
+        </box>
+        <box flexDirection="row" width="100%" gap={1} marginTop={1}>
+          <MetricCard
+            label="PEAK HOUR"
+            value={peakValue()}
+            note={peakNote()}
+            showNote={!compactHeight}
+            accent={accent}
+            raised={raised}
+            base={base}
+            muted={muted}
+            faint={faint}
+          />
+          <MetricCard
+            label="FAVORITE MODEL"
+            value={favoriteValue()}
+            note={favoriteNote()}
+            showNote={!compactHeight}
+            accent={accent}
+            raised={raised}
+            base={base}
+            muted={muted}
+            faint={faint}
+          />
+        </box>
+        <Heatmap
+          days={report.days}
+          weeks={heatWeeks}
+          colors={colors.heat}
+          accent={accent}
+          faint={faint}
+          line={rule}
+        />
+      </box>
+    )
+  }
+
   const sessionRows = allSessions.map((item, index) => (
     <box key={item.row.id} flexDirection="row" width="100%">
       <text fg={faint}>{String(index + 1).padStart(3) + "  "}</text>
@@ -980,26 +1525,31 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           <text fg={faint}>{`updated ${updated} · ↑/↓ scroll`}</text>
         </box>
         <Rule color={rule} />
+        {tabsRow}
+        {tab() === "overview" ? (
+          overview()
+        ) : (
+          <>
 
         <box
           flexDirection="column"
           width="100%"
-          backgroundColor={CLAUDE.hero}
+          backgroundColor={colors.hero}
           paddingX={2}
           paddingY={1}
           marginTop={1}
           flexShrink={0}
         >
           <box flexDirection="row" width="100%" justifyContent="space-between">
-            <text fg={CLAUDE.heroMuted} wrapMode="none" truncate={true}>
+            <text fg={colors.heroMuted} wrapMode="none" truncate={true}>
               <b>{tight ? "ALL TIME" : "ALL TIME · TOKENS PROCESSED"}</b>
             </text>
-            <text fg={CLAUDE.heroMuted}>
+            <text fg={colors.heroMuted}>
               {showValue ? `≈ ${money(report.value)} list value` : `${money(report.totals.cost)} spent`}
             </text>
           </box>
-          <BigNumber value={compact(totalTokens)} color={CLAUDE.heroText} />
-          <text fg={CLAUDE.heroMuted} wrapMode="none" truncate={true}>
+          <BigNumber value={compact(totalTokens)} color={colors.heroText} />
+          <text fg={colors.heroMuted} wrapMode="none" truncate={true}>
             {`${report.sessionCount} sessions · ${compact(report.steps)} steps · ${folderCount} ${
               folderCount === 1 ? "folder" : "folders"
             } · ${share(report.totals.tokens.cacheRead, totalTokens)} cache`}
@@ -1135,7 +1685,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
                 {showValue ? (
                   <text fg={item.valueUsd > 0 ? good : faint}>{` ${valueCompact(item.valueUsd).padStart(8)}`}</text>
                 ) : (
-                  <text fg={faint}>{`  ${share(item.total, totalTokens)}`}</text>
+                  <text fg={faint}>{`  ${share(item.total, modelTokenTotal)}`}</text>
                 )}
               </box>
             ))}
@@ -1162,11 +1712,21 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           </text>
         </box>
         {sessionRows}
+          </>
+        )}
 
         <Rule color={rule} />
         <box flexDirection="row" width="100%" justifyContent="space-between">
-          <text fg={faint}>{tight ? "Esc · ↑/↓ scroll" : "Esc closes · ↑/↓ scroll"}</text>
-          <text fg={faint}>{tight ? "" : "list prices from models.dev"}</text>
+          <text fg={faint}>
+            {tight
+              ? tab() === "overview"
+                ? "1/2/3 · Tab · Esc"
+                : "Tab · Esc"
+              : tab() === "overview"
+                ? "1/2/3 period · Tab switch · Esc closes · ↑/↓ scroll"
+                : "Tab switch · Esc closes · ↑/↓ scroll"}
+          </text>
+          <text fg={faint}>{tight ? "" : tab() === "overview" ? "aggregates only" : "list prices from models.dev"}</text>
         </box>
       </box>
     </box>
@@ -1182,7 +1742,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
           focused={true}
           flexDirection="column"
           verticalScrollbarOptions={{
-            trackOptions: { foregroundColor: CLAUDE.accent, backgroundColor: CLAUDE.line },
+            trackOptions: { foregroundColor: colors.accent, backgroundColor: colors.line },
           }}
         >
           {content}
@@ -1198,7 +1758,7 @@ function ReportView(props: { context: any; report: Report; panel?: any }) {
         flexDirection="column"
         width="100%"
         verticalScrollbarOptions={{
-          trackOptions: { foregroundColor: CLAUDE.accent, backgroundColor: CLAUDE.line },
+          trackOptions: { foregroundColor: colors.accent, backgroundColor: colors.line },
         }}
       >
         {content}

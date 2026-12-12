@@ -22,6 +22,7 @@ bun build tui.tsx \
   --jsx-fragment=Fragment \
   --external '@opencode/plugin/tui' \
   --external '@opentui/solid' \
+  --external 'solid-js' \
   --outfile="${TMPDIR:-/tmp}/tokensight-tui-check.js"
 
 echo "checks passed"

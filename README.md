@@ -24,6 +24,8 @@ restarts, or switching folders.
 
 - **One report for everything.** Per-project ledgers merge into a single view,
   with per-session, per-day, and per-model detail.
+- **A dashboard that stays local.** Six usage cards, period filters, and a
+  contribution heatmap in `/tokens`, or as a self-contained HTML page.
 - **Spent vs. list value.** See what you actually paid, and what the same tokens
   would cost at published prices.
 - **Free to check.** Reports read local files, so opening `/tokens` does not
@@ -49,6 +51,9 @@ shows the same report in a terminal.
 Already have OpenCode history? Run `tokensight sync` once to import it. That
 command needs Node.js 22.13 or newer; the TUI does not.
 
+Want a browser view? Run `tokensight dashboard`. It writes a private HTML file
+to `~/.cache/tokensight/dashboard.html`; add `--open` to launch it.
+
 If `tokensight` isn't found, add `~/.local/bin` to your `PATH`.
 
 Upgrade later:
@@ -72,10 +77,16 @@ command. Run it again after `git pull` to update.
 
 ![Tokensight's full-screen report in OpenCode, with all-time tokens on a dark hero panel and today and last-7-days cards](docs/preview.png)
 
-*Sample data. The all-time total is the hero, with Today and Last 7 Days below
-it. Activity, models, and the session table follow. Spent is `$0.00` because
-these are free models; the `≈` values are what the same tokens would cost at
-published list prices.*
+*Sample data. The detailed view in OpenCode: all-time total on the hero panel,
+with Today and Last 7 Days below it. Activity, models, and the session table
+follow. Spent is `$0.00` because these are free models; the `≈` values are what
+the same tokens would cost at published list prices.*
+
+![Tokensight's local HTML dashboard in dark mode, with six usage cards and a blue contribution heatmap](docs/dashboard.png)
+
+*The standalone dashboard. Overview cards answer the period filters; the
+heatmap always shows the last 30 weeks of daily activity. Models has its own
+tab. No session titles, folders, or IDs are included.*
 
 ## What the numbers mean
 
@@ -106,14 +117,40 @@ reports. Free models are valued at their paid sibling's rates when one exists.
 | --- | --- |
 | Open the report | `/tokens` or `/tokenusage` |
 | Open from the palette | **Tokensight: Show usage report** |
+| Switch Overview / Models | `Tab`, or click the tab |
+| Change period | `1` All · `2` 30 days · `3` 7 days |
 | Close | `Esc` |
 | Scroll the report | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` |
 
-The report opens full screen. All-time tokens lead on a dark hero panel, with
-Today and Last 7 Days as cards below it. A current-session strip, activity and
-model breakdowns, and a table of every session follow. It scrolls as one page,
-so the hero and cards stay readable even on an 80×24 terminal. Outside a
-session it opens as the largest dialog instead.
+The report opens full screen. **Overview** answers the selected period with six
+cards: Sessions, Messages (completed assistant messages), Total tokens, Active
+days, Peak hour, and Favorite model. A heatmap of daily activity for the last
+30 weeks sits below. **Models** keeps the detailed all-time hero, current
+session, activity and model breakdowns, and the session table. The whole report
+scrolls as one page, and the Overview hides card notes at short terminal heights
+so it remains usable at 80×24. Outside a session it opens as the largest dialog
+instead.
+
+### HTML dashboard
+
+```sh
+tokensight dashboard            # ~/.cache/tokensight/dashboard.html
+tokensight dashboard --open     # write it, then open the browser
+tokensight dashboard --out ~/usage.html
+```
+
+The page is a single file with inline CSS and a few lines of inline JavaScript.
+It loads no fonts, scripts, images, or styles from the network, and a
+Content-Security-Policy blocks outbound requests. The default file is `0600`
+inside a `0700` folder.
+
+It mirrors the TUI: **Overview** and **Models** tabs, `All` / `30d` / `7d`
+periods for the six cards and the model breakdown, and an all-time heatmap for
+the last 30 weeks. Theme colors follow `prefers-color-scheme`.
+
+The dashboard is aggregate-only. It never writes session titles, directories,
+session IDs, or message content into the file. Regenerate it after new usage or
+after `tokensight sync` to refresh the numbers.
 
 ### CLI
 
@@ -128,6 +165,9 @@ session it opens as the largest dialog instead.
 | `tokensight --csv` | One row per session |
 | `tokensight --no-color` | Plain text |
 | `tokensight sync` | Import history from OpenCode's database |
+| `tokensight dashboard` | Write the offline HTML dashboard |
+| `tokensight dashboard --out FILE` | Write it somewhere else |
+| `tokensight dashboard --open` | Write it and open the browser |
 | `tokensight prices` | Refresh the list-price catalog |
 
 `--json` includes totals, days, models, sessions, spent, and list value for
@@ -163,13 +203,17 @@ Everything stays on your machine:
 | --- | --- |
 | `~/.config/opencode/plugins/tokensight/` | Plugin and bundled prices |
 | `~/.local/share/opencode/token-ledger/` | Readable ledger files, one per project |
+| `~/.cache/tokensight/dashboard.html` | Optional offline HTML dashboard |
 | `~/.local/bin/tokensight` | CLI entry point |
 
-`$XDG_DATA_HOME`, `$XDG_CONFIG_HOME`, and `$XDG_BIN_HOME` are respected.
+`$XDG_DATA_HOME`, `$XDG_CONFIG_HOME`, `$XDG_BIN_HOME`, and `$XDG_CACHE_HOME`
+are respected.
 
 Tokensight does not send your prompts, code, ledger, or session titles
 anywhere. `sync` is fully offline. The only network request is the optional
-`tokensight prices` refresh, which downloads the public models.dev catalog.
+`tokensight prices` refresh, which downloads the public models.dev catalog. The
+HTML dashboard is created locally with `0600` permissions and contains
+aggregates only; opening it makes no network requests.
 
 ## FAQ
 
@@ -192,6 +236,11 @@ CLI. The ledger lives under `<XDG_DATA_HOME>/opencode/token-ledger/`.
   invoice.
 - Live recording covers project folders OpenCode opens. Run `tokensight sync`
   to fill in earlier history.
+- Per-day model and hourly detail starts with version 0.5.0. Run
+  `tokensight sync` once to backfill it for older history; until then the
+  period filters show `—` for Peak hour and Favorite model.
+- The HTML dashboard is a snapshot. Run `tokensight dashboard` again after new
+  usage or a sync.
 - `sync` reads OpenCode's internal database schema. If that changes upstream,
   live recording still works; only `sync` would need an update.
 - Deleted sessions keep their all-time totals and model breakdown, but
@@ -208,8 +257,8 @@ Tokensight is two plugins plus a CLI:
 | Piece | Job |
 | --- | --- |
 | `index.ts` | Server plugin: records usage, models, days, and history |
-| `tui.tsx` | TUI plugin: `/tokens` dialog, palette command, footer total |
-| `bin/tokensight` | Report, JSON/CSV export, database import |
+| `tui.tsx` | TUI plugin: `/tokens` Overview/Models report, palette command, footer total |
+| `bin/tokensight` | Report, JSON/CSV export, database import, HTML dashboard |
 
 - `Session.Info.tokens` and `session.usage.updated` are the authoritative
   cumulative totals. They include compaction, title generation, and other
@@ -227,6 +276,12 @@ Tokensight is two plugins plus a CLI:
 - At startup the plugin imports existing session totals. Those have no
   trustworthy day, so run `tokensight sync` for true historical days. Sync uses
   assistant and compaction messages, so context compaction is dated too.
+- Each day stores total usage, a per-model breakdown, and 24 hourly buckets for
+  completed assistant messages. `sync` rebuilds those buckets from
+  `session_message`; live recording updates them as steps end. Compaction
+  tokens stay in totals and model history but do not inflate Messages.
+- The standalone dashboard reuses the same merged ledgers. It reads them,
+  renders one HTML file, and never writes session detail into the page.
 - When several providers publish the same model, Tokensight prefers OpenCode,
   then OpenCode Go, then the model vendor and other listed providers.
 - Unpriced tokens use a blended rate from priced models. Per-day values use one
