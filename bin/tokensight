@@ -498,6 +498,7 @@ function heatmapFor(days) {
   values.sort((a, b) => a - b)
   const quantile = (fraction) => values[Math.min(values.length - 1, Math.floor(values.length * fraction))] ?? 0
   const cuts = [quantile(0.25), quantile(0.5), quantile(0.75)]
+  let focusTarget = true
 
   for (let cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 7)) {
     const column = []
@@ -505,7 +506,7 @@ function heatmapFor(days) {
       const date = new Date(cursor)
       date.setDate(cursor.getDate() + offset)
       if (date > end) {
-        column.push({ empty: true })
+        column.push({ future: true })
         continue
       }
       const key = dayKey(date.getTime())
@@ -513,13 +514,26 @@ function heatmapFor(days) {
       const total = value ? tokenTotal(tokensFrom(value.tokens)) : 0
       const count = n(value?.count)
       const level = total <= 0 ? 0 : total > cuts[2] ? 4 : total > cuts[1] ? 3 : total > cuts[0] ? 2 : 1
+      // Only aggregates leave the ledger: no titles, folders, or session IDs.
+      const model = groupModelTotals(value?.models).find((item) => !item.internal)?.name ?? ""
+      const when = date.toLocaleDateString(undefined, {
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+      })
+      const details = total > 0 ? `${integer(total)} tokens, ${integer(count)} messages` : "no activity"
       column.push({
         key,
         total,
         count,
         level,
-        title: `${key} · ${integer(total)} tokens · ${integer(count)} messages`,
+        model,
+        when,
+        label: `${when}: ${details}${model ? `, top model ${model}` : ""}`,
+        focus: focusTarget,
       })
+      focusTarget = false
     }
     columns.push(column)
   }
@@ -527,18 +541,18 @@ function heatmapFor(days) {
   const cells = columns
     .map(
       (column) =>
-        `<div class="heat-col">${column
+        `<div class="heat-col" role="row">${column
           .map((cell) =>
-            cell.empty
-              ? '<span class="heat-cell level-0"></span>'
-              : `<span class="heat-cell level-${cell.level}" title="${escapeHtml(cell.title)}"></span>`,
+            cell.future
+              ? '<span class="heat-cell level-0" aria-hidden="true"></span>'
+              : `<span class="heat-cell level-${cell.level}" role="gridcell" tabindex="${cell.focus ? "0" : "-1"}" aria-label="${escapeHtml(cell.label)}" data-when="${escapeHtml(cell.when)}" data-tokens="${cell.total}" data-messages="${cell.count}"${cell.model ? ` data-model="${escapeHtml(cell.model)}"` : ""}></span>`,
           )
           .join("")}</div>`,
     )
     .join("")
 
   const legend = [0, 1, 2, 3, 4]
-    .map((level) => `<span class="heat-cell level-${level}"></span>`)
+    .map((level) => `<span class="heat-cell level-${level}" aria-hidden="true"></span>`)
     .join("")
 
   return `<section class="heat" aria-label="Daily token activity">
@@ -547,9 +561,10 @@ function heatmapFor(days) {
     <span class="heat-sub">last ${weeks} weeks</span>
     <span class="heat-legend">Less ${legend} More</span>
   </div>
-  <div class="heat-grid" role="img" aria-label="Heatmap of daily token usage for the last ${weeks} weeks">
+  <div class="heat-grid" role="grid" aria-label="Daily token usage for the last ${weeks} weeks. Hover a day or use the arrow keys for details.">
     ${cells}
   </div>
+  <div class="heat-tip" id="heat-tip" role="tooltip" hidden></div>
 </section>`
 }
 
@@ -636,6 +651,8 @@ function renderDashboardHtml(data) {
   --heat2: #93b7ec;
   --heat3: #5b85cd;
   --heat4: #2f5da8;
+  --tip-bg: #24292f;
+  --tip-ink: #f6f8fa;
   --shadow: 0 30px 80px rgba(43, 36, 26, 0.13);
 }
 @media (prefers-color-scheme: dark) {
@@ -655,6 +672,8 @@ function renderDashboardHtml(data) {
     --heat2: #405f96;
     --heat3: #5c85c9;
     --heat4: #8fb3ef;
+    --tip-bg: #3a414b;
+    --tip-ink: #f6f8fa;
     --shadow: 0 30px 80px rgba(0, 0, 0, 0.32);
   }
 }
@@ -693,7 +712,16 @@ button { font: inherit; }
 .heat-grid { display: flex; gap: 3px; width: 100%; max-width: 780px; margin: 0 auto; overflow-x: auto; padding: 0 0 3px; scrollbar-width: thin; }
 .heat-col { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
 .heat-cell { display: block; width: 100%; aspect-ratio: 1; border-radius: 3px; background: var(--heat0); }
+.heat-cell[role="gridcell"] { cursor: pointer; }
+.heat-cell[role="gridcell"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .heat-legend .heat-cell { width: 10px; flex: 0 0 10px; }
+.heat-tip { position: fixed; z-index: 20; width: max-content; max-width: min(280px, calc(100vw - 24px)); padding: 8px 10px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 7px; background: var(--tip-bg); color: var(--tip-ink); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); font-size: 12px; line-height: 1.35; pointer-events: none; transform: translate(-50%, calc(-100% - 8px)); }
+.heat-tip.below { transform: translate(-50%, 8px); }
+.heat-tip::after { content: ""; position: absolute; left: var(--arrow-left, 50%); bottom: -5px; width: 9px; height: 9px; border-right: 1px solid rgba(255, 255, 255, 0.1); border-bottom: 1px solid rgba(255, 255, 255, 0.1); background: var(--tip-bg); transform: translateX(-50%) rotate(45deg); }
+.heat-tip.below::after { top: -5px; bottom: auto; border: 0; border-top: 1px solid rgba(255, 255, 255, 0.1); border-left: 1px solid rgba(255, 255, 255, 0.1); }
+.heat-tip-date { font-weight: 650; }
+.heat-tip-line { margin-top: 3px; color: color-mix(in srgb, var(--tip-ink) 82%, transparent); font-variant-numeric: tabular-nums; }
+.heat-tip-model { margin-top: 2px; color: color-mix(in srgb, var(--tip-ink) 62%, transparent); overflow-wrap: anywhere; }
 .level-0 { background: var(--heat0); }
 .level-1 { background: var(--heat1); }
 .level-2 { background: var(--heat2); }
@@ -788,6 +816,98 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--pill); font-famil
   for (const tab of tabs) tab.addEventListener("click", () => { state.tab = tab.dataset.tab; render(); });
   for (const filter of filters) filter.addEventListener("click", () => { state.period = filter.dataset.period; render(); });
   render();
+
+  const heatGrid = document.querySelector(".heat-grid");
+  const tip = document.getElementById("heat-tip");
+  if (heatGrid && tip) {
+    const columns = [...heatGrid.querySelectorAll(".heat-col")]
+      .map((column) => [...column.querySelectorAll('[role="gridcell"]')])
+      .filter((column) => column.length);
+    const cells = columns.flat();
+    const compactNumber = (value) => {
+      const trim = (number) => number.toFixed(1).replace(/\.0$/, "");
+      if (value >= 1e9) return trim(value / 1e9) + "B";
+      if (value >= 1e6) return trim(value / 1e6) + "M";
+      if (value >= 1e3) return trim(value / 1e3) + "k";
+      return String(Math.round(value));
+    };
+    const hide = () => { tip.hidden = true; };
+    const show = (cell) => {
+      const total = Number(cell.dataset.tokens) || 0;
+      const messages = Number(cell.dataset.messages) || 0;
+      const model = cell.dataset.model || "";
+      tip.replaceChildren();
+      const date = document.createElement("div");
+      date.className = "heat-tip-date";
+      date.textContent = cell.dataset.when || "";
+      const line = document.createElement("div");
+      line.className = "heat-tip-line";
+      line.textContent = total > 0
+        ? compactNumber(total) + " tokens · " + messages.toLocaleString() + " " + (messages === 1 ? "message" : "messages")
+        : "No activity";
+      tip.append(date, line);
+      if (model) {
+        const modelLine = document.createElement("div");
+        modelLine.className = "heat-tip-model";
+        modelLine.textContent = "Top model · " + model;
+        tip.append(modelLine);
+      }
+      tip.classList.remove("below");
+      tip.hidden = false;
+      const rect = cell.getBoundingClientRect();
+      const width = tip.offsetWidth;
+      const height = tip.offsetHeight;
+      const margin = 8;
+      const center = rect.left + rect.width / 2;
+      const left = Math.min(Math.max(center, margin + width / 2), window.innerWidth - margin - width / 2);
+      const below = rect.top - height - 10 < margin;
+      tip.classList.toggle("below", below);
+      tip.style.left = left + "px";
+      tip.style.top = (below ? rect.bottom : rect.top) + "px";
+      tip.style.setProperty("--arrow-left", Math.min(Math.max(center - (left - width / 2), 10), width - 10) + "px");
+    };
+    for (const cell of cells) {
+      cell.addEventListener("pointerenter", () => show(cell));
+      cell.addEventListener("focus", () => show(cell));
+      cell.addEventListener("click", () => { cell.focus({ preventScroll: true }); show(cell); });
+    }
+    heatGrid.addEventListener("pointerleave", () => { if (!heatGrid.contains(document.activeElement)) hide(); });
+    heatGrid.addEventListener("focusout", (event) => { if (!heatGrid.contains(event.relatedTarget)) hide(); });
+    document.addEventListener("pointerdown", (event) => { if (!heatGrid.contains(event.target)) hide(); });
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    const locate = () => {
+      for (let column = 0; column < columns.length; column++) {
+        const row = columns[column].indexOf(document.activeElement);
+        if (row >= 0) return { column, row };
+      }
+      return null;
+    };
+    const move = (column, row) => {
+      const targetColumn = columns[Math.min(Math.max(column, 0), columns.length - 1)];
+      const target = targetColumn[Math.min(Math.max(row, 0), targetColumn.length - 1)];
+      for (const cell of cells) cell.tabIndex = -1;
+      target.tabIndex = 0;
+      target.focus();
+    };
+    heatGrid.addEventListener("keydown", (event) => {
+      const at = locate();
+      if (!at) return;
+      if (event.key === "Escape") { hide(); return; }
+      let { column, row } = at;
+      if (event.key === "ArrowUp") row -= 1;
+      else if (event.key === "ArrowDown") row += 1;
+      else if (event.key === "ArrowLeft") column -= 1;
+      else if (event.key === "ArrowRight") column += 1;
+      else if (event.key === "Home") row = 0;
+      else if (event.key === "End") row = columns[column].length - 1;
+      else if (event.key === "PageUp") column -= 4;
+      else if (event.key === "PageDown") column += 4;
+      else return;
+      event.preventDefault();
+      move(column, row);
+    });
+  }
 })();
 </script>
 </body>

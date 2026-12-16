@@ -25,8 +25,8 @@ restarts, or switching folders.
 - **One report for everything.** Per-project ledgers merge into a single view,
   with per-session, per-day, and per-model detail.
 - **A dashboard that stays local.** Six usage cards, period filters, and a
-  contribution heatmap in a self-contained HTML page — open it with `w` from
-  the `/tokens` report.
+  contribution heatmap with per-day hover details in a self-contained HTML
+  page — open it with `w` from the `/tokens` report.
 - **Spent vs. list value.** See what you actually paid, and what the same tokens
   would cost at published prices.
 - **Free to check.** Reports read local files, so opening `/tokens` does not
@@ -83,11 +83,12 @@ with Today and Last 7 Days below it. Activity, models, and the session table
 follow. Spent is `$0.00` because these are free models; the `≈` values are what
 the same tokens would cost at published list prices.*
 
-![Tokensight's local HTML dashboard in dark mode, with six usage cards and a blue contribution heatmap](docs/dashboard.png)
+![Tokensight's local HTML dashboard in dark mode, with six usage cards, a blue contribution heatmap, and a hovered day's token and model details](docs/dashboard.png)
 
 *The standalone dashboard. Overview cards answer the period filters; the
-heatmap always shows the last 30 weeks of daily activity. Models has its own
-tab. No session titles, folders, or IDs are included.*
+heatmap always shows the last 30 weeks of daily activity, and hovering a day
+reveals its tokens, messages, and top model. Models has its own tab. No session
+titles, folders, or IDs are included.*
 
 ## What the numbers mean
 
@@ -143,7 +144,8 @@ inside a `0700` folder.
 
 The page has **Overview** and **Models** tabs, `All` / `30d` / `7d` periods for
 the six cards and the model breakdown, and a daily-activity heatmap for the last
-30 weeks. Theme colors follow `prefers-color-scheme`.
+30 weeks. Hover or tap a day, or focus it and use the arrow keys, for that day's
+tokens, messages, and top model. Theme colors follow `prefers-color-scheme`.
 
 The dashboard is aggregate-only. It never writes session titles, directories,
 session IDs, or message content into the file. Regenerate it after new usage or

@@ -94,6 +94,8 @@ fi
 grep -q 'Overview' "$DASH"
 grep -q '10 AM' "$DASH"
 grep -q 'deepseek-v4.1-flash-free' "$DASH"
+grep -q 'role="tooltip"' "$DASH"
+grep -q 'data-model="deepseek-v4.1-flash-free"' "$DASH"
 if grep -qE 'https?://' "$DASH"; then
   echo "dashboard references the network" >&2
   exit 1
@@ -102,6 +104,26 @@ if grep -q 'Demo session\|/tmp/tokensight-demo\|ses_tokenledgerdemo0001' "$DASH"
   echo "dashboard leaked session detail" >&2
   exit 1
 fi
+
+node - "$DASH" "$TMP/dashboard.js" <<'NODE'
+const fs = require("node:fs")
+const html = fs.readFileSync(process.argv[2], "utf8")
+const cells = [...html.matchAll(/<span class="heat-cell level-[0-4]" role="gridcell"([^>]*)><\/span>/g)].map((match) => match[1])
+if (cells.length < 200) throw new Error(`heatmap has only ${cells.length} interactive days`)
+for (const attrs of cells) {
+  for (const field of ["tabindex=", "aria-label=", "data-when=", "data-tokens=", "data-messages="]) {
+    if (!attrs.includes(field)) throw new Error(`heat cell is missing ${field}`)
+  }
+  if (attrs.includes(" title=")) throw new Error("heat cell still uses a native title tooltip")
+}
+if (cells.filter((attrs) => attrs.includes('tabindex="0"')).length !== 1) {
+  throw new Error("heatmap must have exactly one tab stop")
+}
+const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+if (!script) throw new Error("dashboard is missing its inline script")
+fs.writeFileSync(process.argv[3], script)
+NODE
+node --check "$TMP/dashboard.js"
 
 node - "$DASH" <<'NODE'
 const fs = require("node:fs")
