@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.3 — 2026-12-16
+
+- Daily activity blocks in the HTML dashboard now show GitHub-style details on
+  hover, tap, or keyboard focus: the date, token total, message count, and top
+  model. Arrow keys move between days, and Escape dismisses the tooltip.
+- The tooltip uses the same aggregates as the page, so it adds no session
+  titles, folders, IDs, or network requests.
+- Added smoke coverage for tooltip markup, escaping, the single keyboard tab
+  stop, and inline script syntax.
+
 ## 0.5.2 — 2026-12-12
 
 - Restored the single-page terminal report. The Overview and Models tabs, six
