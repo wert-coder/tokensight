@@ -8,6 +8,42 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/data/opencode/token-ledger"
 cp "$ROOT/test/fixtures/ledger.json" "$TMP/data/opencode/token-ledger/ledger-fixture.json"
 
+# The fixture has a fixed date. Move its days and timestamps onto today in this
+# temporary copy so the dashboard's relative period panels always include it.
+node - "$TMP/data/opencode/token-ledger/ledger-fixture.json" <<'NODE'
+const fs = require("node:fs")
+const file = process.argv[2]
+const ledger = JSON.parse(fs.readFileSync(file, "utf8"))
+const dayKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+const shiftDate = (date, days) => {
+  const shifted = new Date(date)
+  shifted.setDate(shifted.getDate() + days)
+  return shifted
+}
+const today = new Date()
+today.setHours(0, 0, 0, 0)
+const latestKey = Object.keys(ledger.days).sort().at(-1)
+const latest = new Date(`${latestKey}T00:00:00`)
+const days = Math.round((today - latest) / 86400000)
+if (days !== 0) {
+  const shiftedDays = {}
+  for (const [key, value] of Object.entries(ledger.days)) {
+    shiftedDays[dayKey(shiftDate(new Date(`${key}T00:00:00`), days))] = value
+  }
+  ledger.days = shiftedDays
+  const shiftStamp = (ms) => shiftDate(new Date(ms), days).getTime()
+  for (const session of Object.values(ledger.sessions)) {
+    for (const field of ["created", "updated", "firstSeen", "lastSeen"]) {
+      session[field] = shiftStamp(session[field])
+    }
+  }
+  for (const field of ["createdAt", "updatedAt", "backfilledAt"]) {
+    if (ledger[field] != null) ledger[field] = shiftStamp(ledger[field])
+  }
+  fs.writeFileSync(file, JSON.stringify(ledger))
+}
+NODE
+
 export XDG_DATA_HOME="$TMP/data"
 
 node "$ROOT/bin/tokensight" --json >"$TMP/report.json"
